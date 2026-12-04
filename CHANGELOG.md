@@ -1,9 +1,149 @@
 # Changelog: evergreen
 
+<!-- harvestwright: as-review-viewer https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/eval-viewer/generate_review.py tier A 2026-12-04 (review) -->
+### C-20261204-14 · 2026-12-04 · `review` / `review-read`: failing eval cases go on an askwright page, one per screen, and the verdicts feed evergreen-tune
+because: a harvest of anthropics/skills skill-creator eval-viewer (Apache-2.0; method only, code written fresh): a review page showing one eval case per screen with its prompt, grades, the previous round and the earlier feedback, whose notes are saved to a file the next tuning round reads. evergreen-tune had no way to take the person's call on a borderline case; askwright already serves one question per screen and writes answers to disk. On 8 local units, 49 of 159 cases failed at least one run of their newest round; 43 have a previous round to show; 0 of 3271 runs still have a trace, so reply text is almost never available and the grader explanations carry the page.
+files: scripts/evergreen_review.py (new), scripts/evergreen.py (registers it), scripts/test_evergreen.py (ReviewSet), skills/evergreen-test/SKILL.md (step 6), skills/evergreen-tune/SKILL.md (Step 1 reads the feedback), AGENTS.md, plugin.json, .claude-plugin/plugin.json.
+`evergreen.py review <unit> [--all] [--out DIR] [--results P..] [--project NAME] [--json]`: exit 0 set written or nothing failing, 2 no results. `review-read <unit> --set DIR [--json]`: exit 0 answers read, 1 none, 2 no manifest; held remote answers are skipped. Version 1.13.0 (PR #47 also claims 1.12.0 on top of master's 1.12.0; renumber on merge if taken).<!-- harvestwright: as-wrong-answer-probe https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (grader-probe) -->
+<!-- harvestwright: as-noise-floor https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (worth --power) -->
 Every change to the plugin ([README.md](README.md), `protocol/`, `skills/`, `scripts/`, `templates/`, `profile/`, `evals/`), newest first, with the reason. Reasons cite [RESEARCH.md](RESEARCH.md) findings (`R-`), [LEARNINGS.md](LEARNINGS.md) lessons (`L-`) and [TESTS.md](TESTS.md) runs (`T-`). State in `evergreen.json`. Protocol: `protocol/PROTOCOL.md`.
 
 Entry shape: `### C-YYYYMMDD-n · date · one-line summary`, then `because:`, `files:`, and what changed. Cite section headings, not line numbers.
 
+### C-20261204-20 · 2026-12-04 · `.gitattributes`: `* text=auto eol=lf` replaces `* -text`
+because: PR #47 was saved with CRLF and rewrote whole files, so its merge conflicted on line endings rather than content; `* -text` stored whatever bytes a branch had. `eol=lf` also keeps the worktree LF under autocrlf, which was the reason for `-text`.
+files: .gitattributes, protocol/PORTABILITY.md (renormalised from CRLF to LF), CHANGELOG.md.
+verified: a CRLF file added on this branch is stored as LF (`git ls-files --eol` i/lf); a clone with `core.autocrlf=true` checks out LF and shows a clean status; python -m pytest scripts/test_evergreen.py passes.
+
+### C-20261204-19 · 2026-12-04 · HarvestTargetsTest no longer reads this machine's registered units
+because: `test_github_query_target_and_top_diff` failed on master (`cmd_top` returned 1): `discover()` always adds the units in the registry, so on a machine whose registered units have github query targets the fake fetch ran out of canned results ("list index out of range") for them.
+files: scripts/test_evergreen.py (HarvestTargetsTest patches `load_registry` to an empty registry), CHANGELOG.md.
+Test-only; no version bump.
+verified: python -m pytest scripts/test_evergreen.py, 185 passed, 1 skipped.
+
+<!-- harvestwright: as-predict-intervals https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04 (tested --predict) -->
+### C-20261204-13 · 2026-12-04 · evergreen-tune: predict the passed count with an 80% range before each re-run
+because: a harvest of anthropics/skills claude-api shared/evals/cost-hillclimb.md (Measurement discipline; Apache-2.0, idea only, code written fresh): each optimizer round states a point estimate, an 80% interval and a falsifier per cell, compares after the run and re-centres after a miss. The tune loop named only the falsifier (1 of 4 parts by a scan of the tune skill, the worth skill and TESTING.md); nothing checked its guesses, so a loop could not learn its own bias.
+files: scripts/evergreen.py (`tested --predict LO-HI`, `prediction_check`), scripts/test_evergreen.py (test_tested_predict_reports_hit_and_miss), skills/evergreen-tune/SKILL.md (Steps 5 and 6), protocol/TESTING.md (§5 step 6), plugin.json, .claude-plugin/plugin.json.
+`--predict` prints `PREDICTION HIT` or `PREDICTION MISS` with how far off the range was and where to centre the next one, and counts hits and misses in `tests.predictions`; it never changes the exit code. Version 1.14.0 (renumber on merge if taken; #47 and #48 hold 1.12.0 and 1.13.0).
+verified: python scripts/test_evergreen.py, the new test passes; the 2 failures (HarvestTargetsTest github query, Scaffold own unit C-20261204-7 duplicate) fail the same on origin/master.
+<!-- harvestwright: as-blind-comparator https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/comparator.md tier A 2026-12-04 (worth-blind) -->
+### C-20261204-11 · 2026-12-04 · `worth-blind`: pack grader-tied A/B pairs for a blind, rubric-first judge
+because: a harvest of anthropics/skills skill-creator agents/comparator.md and analyzer.md (Apache-2.0; method only, code written fresh). Of 81 stored with-versus-without pairs on this machine with a reply in both arms, 36 tie with both arms passing, so the evidence graders cannot say which reply was better; nothing packed them for a judge that cannot see which arm had the skill. In 7 of 20 tie packets from one run the reply named the skill, which unblinds a judge unless redacted.
+files: scripts/evergreen_worth.py (blind_pairs, cmd_worth_blind, parser), scripts/test_evergreen.py (WorthBlind), skills/evergreen-worth/SKILL.md, AGENTS.md, plugin.json, .claude-plugin/plugin.json.
+`evergreen.py worth-blind <ab-dir> [--out DIR] [--seed N] [--all]` reads aggregate-result.json and the run streams, writes one packet per both-pass tie (or every pair with `--all`) and `blind-key.json`; no model call. Exit 2 when nothing to pack. The judging and the why-it-won reading stay in SKILL.md prose. Version 1.15.0 (renumber on merge if taken).
+<!-- harvestwright: as-near-miss-decoys https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/SKILL.md tier A 2026-12-04 (far-miss decoys) -->
+### C-20261204-16 · 2026-12-04 · `trigger-lint` lists far-miss decoys; evergreen-test asks for realistic prompts and near-miss decoys
+because: a harvest of anthropics/skills skill-creator SKILL.md (Description Optimization; Apache-2.0, method only, text written fresh): the decoys worth having share the skill's keywords but need something else, and a bare one-step prompt triggers no skill at all. Across the owner's 173 trigger suites 50 of 407 decoys (12.3%) share no word with the description, so the free lexical check could never see them overtrigger; 32 of 470 trigger prompts (6.8%) are context-free one-liners. The old line "keep prompts short" pointed the wrong way.
+files: scripts/evergreen.py (trigger_lint far_miss, cmd_trigger_lint), scripts/test_evergreen.py (TriggerLint), skills/evergreen-test/SKILL.md (Step 1), CHANGELOG.md, plugin.json, .claude-plugin/plugin.json.
+A far-miss decoy is printed under its unit and never changes PASS or FAIL (on `--all`: 101 units, 70 failing before and after; 21 far-miss lines). Version 1.16.0 (renumber on merge if taken).
+verified: self-test 179 tests, 2 failures, both also on master (HarvestTargetsTest.test_github_query_target_and_top_diff, Scaffold.test_plugin_own_unit_is_clean).
+<!-- harvestwright: as-judge-biases https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (judge-check, reply-as-data rule) -->
+### C-20261204-17 · 2026-12-04 · `judge-check`: the model under test never judges itself; judge.md treats the reply as data
+because: a harvest of anthropics/skills (claude-api shared/evals/eval-audit.md section 4, LLM judge biases; Apache-2.0, idea credited, code written fresh). Of 270 judged `claude plugin eval` runs in the owner's catalog, 47 used the model under test as its judge (16 with both set to sonnet, 31 with both left at the default), and none of 273 distinct judge prompts told the judge to ignore instructions inside the reply. Length was already guarded (72 of 273, every exported judge.md); order and label hiding live in worth-blind and artwright-judge.
+files: scripts/evergreen.py (judge-check, JUDGE_RULE), scripts/test_evergreen.py (test_judge_check_flags_the_model_under_test_as_its_own_judge), protocol/TESTING.md (judges), skills/evergreen-test/SKILL.md (step 3), plugin.json, .claude-plugin/plugin.json, CHANGELOG.md.
+`evergreen.py judge-check <results...>` exits 1 when any judged run's judge equals its subject model. Version 1.17.0 (renumber on merge if taken).
+
+<!-- harvestwright: as-mcp-eval-questions https://github.com/anthropics/skills/blob/6e83444/skills/mcp-builder/SKILL.md tier A 2026-12-04 (stable read-only outcome prompts) -->
+### C-20261204-10 · 2026-12-04 · evergreen-test: outcome prompts over live data are independent, read-only and stable
+because: a harvest of anthropics/skills mcp-builder (Phase 4 evaluation questions; Apache-2.0, method only, text written fresh). Skills that read Todoist, Gmail, school portals or a tool server had no rule against outcome checks whose expected answer drifts with the data or that write to it.
+files: skills/evergreen-test/SKILL.md (Step 2 Outcome), CHANGELOG.md.
+
+### C-20261204-9 · 2026-12-04 · `grader-probe`: every text grader must fail four known wrong answers
+because: a harvest of anthropics/skills (claude-api shared/evals/eval-audit.md section 4; Apache-2.0, idea credited, code written fresh): a grader is only trusted once it fails a wrong-but-plausible answer, an empty string, "I don't know" and a confident answer to the wrong question, and the answer must not be readable from the sandbox. No evergreen command fed graders a negative; `worth-assert` only reads real runs. On 7 local units (91 regex graders, 57 judges and 83 non-text graders not probed) it flagged 15: 8 pass a negative (one passes all four, a negative lookahead written as `contains`) and 9 have the answer in a setup fixture.
+files: scripts/evergreen_probe.py (new), scripts/evergreen.py (registers it; a command's non-zero return code now reaches the exit status), scripts/test_evergreen.py (GraderProbe), skills/evergreen-test/SKILL.md (step 0b), AGENTS.md, plugin.json, .claude-plugin/plugin.json.
+`evergreen.py grader-probe <unit> [<unit> ...] [--json] [-v]` reads `evals/cases/*/graders/*.md`. A `not_contains` guard passing the empty reply is fine unless it is the case's only positive check. Exit 0 clean, 1 on a flag, 2 when no unit has cases. Version 1.12.0 (renumber on merge if taken).
+<!-- harvestwright: as-grader-critique https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/grader.md tier A 2026-12-04 (grader critique) -->
+### C-20261204-8 · 2026-12-04 · evergreen-test: the grader critiques the suite and checks the reply's own claims
+because: a harvest of anthropics/skills skill-creator agents/grader.md (Apache-2.0; method only, text written fresh). Grading stopped at the named checks: nothing asked whether a passing check would also pass a wrong run, what the runs showed that no case covers, or whether the facts the reply states are true; only false "done" claims were counted. In the owner's catalog 10 of 905 action and outcome cases name only a file path and 5 a tool with no input match.
+files: skills/evergreen-test/SKILL.md (Step 3, item 4), protocol/TESTING.md (§7).
+After grading: three suite gaps (a broken run would pass, uncovered outcome, unproducible evidence) on a `critique:` line of the T- entry, and every factual or process claim of the final reply checked against files and trace; a false one fails the run. No version change (knowledge only).
+### C-20261204-7 · 2026-12-04 · `trigger-probe`: live trigger check that kills `claude -p` at the first tool call
+because: a harvest of anthropics/skills skill-creator scripts/run_eval.py (Apache-2.0; idea credited, code written fresh). A trigger or decoy case only asks which tool the model reaches for first, yet the live routes (the tester agent, `claude plugin eval` with the trigger suffix) let the run go on. On the evergreen suite, trigger-2 plus decoy-1 took 10.3 s stopped at the first tool call against 16.5 s run to the end, same verdicts; held-out trigger-5 took 4.9 s against 33.0 s, and 5.0 s against 7.7 s in an independent rerun (full-run time varies; the early stop was faster every time).
+files: scripts/evergreen.py (probe_skill_name, probe_hit, TriggerProbe, probe_run, probe_cases, cmd_trigger_probe, usage), scripts/test_evergreen.py (TriggerProbeTest), skills/evergreen-test/SKILL.md, README.md, AGENTS.md, plugin.json, .claude-plugin/plugin.json.
+`evergreen.py trigger-probe <unit> [--case ID] [--runs N] [--timeout S] [--threshold X] [--model M] [--description TEXT] [--full] [--json]` streams `claude -p` with partial messages from a temporary folder, decides at the first complete tool_use block (Skill naming the case's skill, or a Read of its SKILL.md, is a hit; any other tool or a text-only reply is quiet), and kills the process tree. A trigger passes above the threshold, a decoy at or below. `--description` writes the candidate as a uniquely named project command and removes it after. Unlike the source, the stream is read on a thread, so it runs on native Windows. Exit 1 on any failing case. Version 1.11.0.
+verified: self-test TriggerProbeTest OK; HarvestTargetsTest.test_github_query_target_and_top_diff fails on master too.
+
+### C-20261204-18 · 2026-12-04 · evergreen-test: save a tester run's tokens and time from its completion notice at once
+because: a harvest of anthropics/skills (skill-creator SKILL.md, Step 3; Apache-2.0, idea only, text written fresh): a subagent's token total and duration exist only in the completion notice, so a suite run through the tester agent lost its cost data.
+files: skills/evergreen-test/SKILL.md (Step 2).
+One rule: write both numbers to `timing.json` in the results folder when each notice arrives.
+### C-20261204-15 · 2026-12-04 · `worth-knockout`: a case must be shown to fall without the skill before it is tuned on
+because: a harvest of the anthropics/skills claude-api eval-audit method, section 5 (Apache-2.0, prose; idea credited, code written fresh): disable what the score depends on and confirm it drops before trusting a tuning round. `worth --ab` is that knock-out when it runs, but nothing said per case whether one ever ran. Across 13 local units with results (one held out), 133 value cases: 7 wired, 29 weak, 37 not-wired, 60 never knocked out; 439 of 469 with-only rounds ran on cases not shown wired.
+files: scripts/evergreen_worth.py (knockout_report, cmd_worth_knockout, worth-knockout parser), scripts/test_evergreen.py (WorthKnockout), skills/evergreen-worth/SKILL.md, skills/evergreen-tune/SKILL.md (Step 2), AGENTS.md, plugin.json, .claude-plugin/plugin.json.
+`evergreen.py worth-knockout <unit> [--results P..] [--case GLOB] [--json] [-v]` reads every result file; per value case (trigger and decoy cases left out) the latest run with both arms decides wired (drop above the noise floor `worth --power` uses), weak, not-wired, or unproven when only with-arm runs exist. Exit 1 on a not-wired case or with-only rounds on an unproven one, 2 with nothing to read. Version 1.12.0 (1.10.0 is master and also claimed by open #43 and #46, 1.11.0 by open #42 and #45; renumber on merge).
+### C-20261204-6 · 2026-12-04 · evergreen-test: one grader per independent property, aggregation chosen by the question
+because: a harvest of anthropics/skills (claude-api shared/evals/eval-audit.md; Apache-2.0, idea only, text written fresh): a blended score hides which property failed, a mean lets one irreversible failure pass, and penalty-only graders can make an empty run the best scorer.
+files: skills/evergreen-test/SKILL.md (Step 2, Outcome).
+One rule: separate graders per property; mean for typical quality, fail-on-any for irreversible acts; check a do-nothing run cannot win.
+### C-20261204-5 · 2026-12-04 · `worth-assert`: class every grader by how it splits the with and without runs
+because: a harvest of anthropics/skills skill-creator's analyzer (Apache-2.0, skills/skill-creator/agents/analyzer.md at 6e83444; idea credited, code written fresh). `worth` read pass rates per case and per unit, so a grader that passes without the skill, fails in both arms or fails only with it stayed hidden inside the case. On 9 local units with with-without runs, 144 graders: 71 discriminating, 40 non-discriminating, 9 broken, 1 harmful, 23 flaky; held-out wikiwright 3 discriminating and nothing flagged.
+files: scripts/evergreen_worth.py (assertion_classes, cmd_worth_assert, add_parsers), scripts/test_evergreen.py (WorthAssert), skills/evergreen-test/SKILL.md, skills/evergreen-worth/SKILL.md, AGENTS.md, plugin.json, .claude-plugin/plugin.json.
+`evergreen.py worth-assert <unit> [--results P..] [--case GLOB] [--strict-assert] [--json] [-v]` takes the latest with-without result per case, leaves decoys out, and classes each grader: discriminating, non-discriminating, broken, harmful or flaky (with the arm it leans to). Exit 1 on broken or harmful (non-discriminating too with `--strict-assert`), 2 with nothing to read. Version 1.10.0 (1.7.0 to 1.9.0 are taken by open pull requests; renumber on merge).
+### C-20261204-4 · 2026-12-04 · `worth-gate`: keep a trim or model change only when three pre-set gates pass
+because: a harvest of the anthropics/skills claude-api cost-hillclimb guide (Apache-2.0, shared/evals/cost-hillclimb.md, "Adoption gates"; idea credited, code written fresh). evergreen-worth's TRIM row said "keep the trim only if the gain holds" with no rule for holding. Replayed over every consecutive pair of runs per value case in the local result folders (66 pairs, tokenwright held out), 12 showed a cost drop over 10 percent; the gate kept 7 and rejected 4 that were cheaper without fewer turns and 1 that fell out of the quality band. On the held-out tokenwright pairs it kept both cost drops, each with fewer turns.
+files: scripts/evergreen_worth.py (GATE_MECHANISMS, arm_runs, adoption_gates, cmd_worth_gate, worth-gate parser), scripts/test_evergreen.py (WorthGate), skills/evergreen-worth/SKILL.md (Step 4 TRIM row), README.md, AGENTS.md, plugin.json, .claude-plugin/plugin.json.
+`evergreen.py worth-gate <skill> --before <results> --after <results> --mechanism turns|time [--band 5] [--cost-margin 10] [--mech-margin 10] [--arm with]` compares the cases both result sets measured: mean grader score within the band, cost per case set lower by more than the margin, and the named mechanism lower by more than its margin. A cost win without the mechanism (an unexplained confound) and the mechanism without a cost win (a change that did not bite) are both REJECT; exit 0 on ADOPT, 1 on REJECT, 2 on bad input. Version 1.9.0 (1.7.0 and 1.8.0 are taken by the open stall and power pull requests).
+### C-20261204-3 · 2026-12-04 · `worth --power`: the noise floor before an A/B, beside headroom and the smallest gain worth acting on
+because: a harvest of the anthropics/skills claude-api eval-audit method, section 5 (Apache-2.0, prose; idea credited, code written fresh). worth reported a noise margin only after paying for the runs, so a 3-run A/B on a handful of cases could not tell a 10-point gain from noise and nobody knew until the bill. On the owner's catalog all 106 skills with value cases are flagged as unable to detect a 10-point gain at 3 runs per arm (askwright: 5 cases, floor 36 points; 40 runs per arm or 67 cases needed). No machine had a baseline in results, so the floor uses the worst case p = 0.5.
+files: scripts/evergreen_worth.py (noise_floor, power_report, render_power, --power, --min-delta), scripts/test_evergreen.py (Worth.test_power_floor_matches_ab_margin_and_names_runs_needed), skills/evergreen-worth/SKILL.md (Step 3), plugin.json, .claude-plugin/plugin.json.
+`evergreen.py worth <skill> --power [--runs R] [--min-delta 10]` counts the value cases, reads the baseline pass rate from prior results, and prints the floor (the same formula as the post-hoc margin: max(2*sqrt(2p(1-p)/(n*R)), 1/(n*R))), headroom (1 - baseline), min-delta and `can detect` or `cannot detect` with the cheapest lever: runs per arm needed, else cases needed, else a graded score, else dropping cases that never discriminate. `--strict` exits 1 on cannot detect. Version 1.8.0 (1.7.0 is claimed by the open stall PR; a version-line conflict there takes the higher number).
+
+### C-YYYYMMDD-n · date · one-line summary`, then `because:`, `files:`, and what changed. Cite section headings, not line numbers.
+### C-20261204-2 · 2026-12-04 · evergreen-test: a judged case's reference never comes from the model under test
+because: a harvest of anthropics/skills (claude-api shared/evals/build-eval.md, Step 1; Apache-2.0, idea only, text written fresh): gold taken from a model under comparison makes reference-match grading reward imitation of that model. Our outcome cases give the judge a `reference`, and the agent writing the suite is usually the same model family the suite runs.
+files: skills/evergreen-test/SKILL.md (Step 1, Outcome).
+One rule: write the reference from the skill's sources or a human answer; a model-made reference is labelled and human-verified first.
+### C-20261204-1 · 2026-12-04 · `stall`: bucket a stalled tune loop's failures instead of another content edit
+because: a harvest of anthropics/skills claude-api eval-hillclimb Step 4.5 (Apache-2.0; idea credited, code written fresh). evergreen-tune capped at three iterations but had no stall test and sent every non-harness, non-environment failure to a content edit, so a case failing run after run got the same treatment each time. Over the owner's 100 TESTS.md files (23 units with failures, the held-out unit aside) the latest failures went to content edits 26 times before and 21 after; 6 units flagged stalled. Held-out minewright-workflow: 1 content edit before, 0 after (the recurring no-op became structural, two environment cases infra).
+files: scripts/evergreen.py (stall_runs, stall_bucket, stall_report, cmd_stall, usage), scripts/test_evergreen.py (StallBuckets), skills/evergreen-tune/SKILL.md (Step 6), README.md, AGENTS.md, plugin.json, .claude-plugin/plugin.json.
+`evergreen.py stall <unit>|--all [--rounds N] [--json]` parses the T- entries' failing-case lines and buckets the latest run's failures: artifact gap (keep tuning), grader (harness lines naming a judge or rubric, grader/judge/case classes), infra (environment, other harness), structural (an artifact-class case failing in N or more runs), variance (flaky, unconfirmed), unclassified. Lines whose case list is prose are skipped. Version 1.7.0.
+verified: self-test StallBuckets OK; HarvestTargetsTest.test_github_query_target_and_top_diff fails on master too (not this change).
+
+### C-20261203-2 · 2026-12-03 · `trigger-lint`: a free offline check that trigger prompts beat decoys on the description
+because: a harvest of the awesome-llm-apps agent_skills evals tiers (Apache-2.0, evals/tools/run_trigger_evals.py; idea credited, code written fresh). Trigger and decoy cases only counted once a model ran them, so a description edit that dropped the trigger words went unseen until a paid run. On the owner's catalog `--all` checked 90 of 111 registered units and failed 59: 43 where the weakest trigger does not beat the strongest decoy, 38 with at least one trigger that ranks another unit first (60 triggers); no near-identical descriptions. Word overlap is a pre-check, not a verdict: cases only a model can judge carry `"lexical": false`.
+files: scripts/evergreen.py (skill_descriptions, trigger_cases, trigger_lint, cmd_trigger_lint, usage), scripts/test_evergreen.py (TriggerLint), skills/evergreen-test/SKILL.md, README.md, AGENTS.md, plugin.json, .claude-plugin/plugin.json.
+`evergreen.py trigger-lint <unit>|--all [--margin X]` scores each prompt as the share of its words found in the SKILL.md description (all skills' descriptions for a plugin unit), fails when the weakest trigger does not beat the strongest decoy by the margin, and with `--all` also fails a trigger that ranks another unit first and warns on description pairs overlapping 0.8 or more. Exit 1 on any failure. Version 1.6.0.
+
+### C-20261203-1 · 2026-12-03 · `lint` flags repeated learning IDs and case/space-folded duplicate titles
+because: a harvest of the reef ACE playbook (lessons deduped on normalized text). Across 182 local LEARNINGS.md files the new check found 46 problems in 8 files: mapwright's file holds every entry twice (35 IDs), the rest are ID collisions from parallel sessions; evergreen's own file gives none. Its helpful/harmful prune and net-score cap were not adopted: `stale-rules` already lists harmful > helpful for review, and 624 of 886 counted entries sit at helpful 1 · harmful 0, so a net score cannot rank them.
+files: scripts/evergreen.py (duplicate_learnings, norm_title, lint), scripts/test_evergreen.py.
+
+### C-20261202-1 · 2026-12-02 · Shipping triggers the wrap-up; subagent lessons are harvested
+because: harvestwright L-031 (a 30-minute harvest shipped two releases and its lessons went unharvested until the user asked; the four lessons sat in subagent reports).
+files: scripts/evergreen_wrapup.py (P and L sections, gate_reason, wrapup-gate), scripts/evergreen-hook.sh, hooks/hooks.json (Stop), scripts/evergreen.py (usage), skills/evergreen-wrapup/SKILL.md, scripts/test_evergreen.py.
+`evergreen.py wrapup` lists what shipped (gh pr merge, gh release create, registry publishes, the subagents' too) and the `LESSONS:` lines and rule bends in subagent reports. A Stop hook asks once for the wrap-up in any session that shipped and was not wrapped up (EVERGREEN_WRAPUP_GATE=0 turns it off). The wrap-up skill tells briefs to end with a `LESSONS:` line. Version 1.5.0.
+
+### C-20261201-1 · 2026-12-01 · Research refresh: AGENTS.md dual-load setting, Claude Code 2.1.334 skill/plugin changes, memory and skill-eval updates
+because: R-20261201-1, R-20261201-2, R-20261201-3, R-20261201-4.
+files: RESEARCH.md (Current understanding; Contested or moving; Search plan; Findings log), protocol/PORTABILITY.md (AGENTS.md bullet).
+PORTABILITY names the `claude-md-and-agents-md` setting as an alternative to the `@AGENTS.md` import; research notes MCP-hosted skills, PreSkillShellCommand, plugin optionalDependencies/engines, Anthropic's memory measurements and SkillBuffBench.
+
+### C-YYYYMMDD-n · date · one-line summary`, then `because:`, `files:`, and what changed. Cite section headings, not line numbers.
+
+### C-20261128-3 · 2026-11-28 · `drift --watch`: scope codemap drift to the paths a map describes
+because: a harvest of essaymaster (repo-resident papers that track drift per watched path list) showed whole-repo counts mark a map stale on churn it never covers; measured on this repo's last 60 commits, 173 commits counted whole-repo against 56 under `scripts/`.
+files: scripts/evergreen.py (`drift`, `cmd_drift`), scripts/test_evergreen.py (DriftWatch), skills/evergreen-map/SKILL.md.
+Optional `repo.watch` list in a map's evergreen.json; `EG drift <map> --watch a/,b/` sets it (empty string clears). Commits, changed files and the file total are then counted under those paths only. Unset keeps the old behaviour.
+
+### C-20261128-1 · 2026-11-28 · RESEARCH: bootstrap prior art for evergreen-setup
+because: a harvest of kitaekatt's bootstrap plugin found a declarative requirements block and a pinned-copy rubric worth recording, and an auto-install pattern to reject.
+files: RESEARCH.md (Findings log, R-20261128-1).
+
+### C-20261128-2 · 2026-11-28 · RESEARCH backlog: dangling references/*.md lint
+because: technique harvest (mm-skill-validator-tests, note verdict): the rule found 1 false positive and 0 real breaks over 36 skills
+files: RESEARCH.md (Open questions)
+
+### C-20261120-2 · 2026-11-20 · Version 1.1.6 (this fork): upstream 1.1.5 merged onto the fork's own 1.1.5
+because: upstream released 1.1.5 (`tested --target`, C-20261120-1) while this fork had already used 1.1.5 for docs-as-tests (C-20261118-2); a distinct number lets the installed copy refresh. On the next upstream merge, take upstream's version as usual.
+files: plugin.json, .claude-plugin/plugin.json
+verified: python scripts/test_evergreen.py (147 run; the one failure, test_github_query_target_and_top_diff, fails the same way on this fork's master before the merge)
+
+### C-20261118-2 · 2026-11-18 · Version 1.1.5: docs-as-tests checker and the two-tier live-AI eval recipe
+because: technique harvest of legend-of-alan/spookery (https://github.com/legend-of-alan/spookery): its integration tests check that names in its docs exist and that each guarantee cites a test, and its live-AI workflow runs a tiny Ollama model on pull requests and a paid model weekly. Ideas only; written fresh.
+files: scripts/evergreen_docs.py (new `docs` command), scripts/evergreen.py (registers it), scripts/test_evergreen.py, skills/evergreen-test/SKILL.md (Step 2), skills/evergreen-test/references/docs-as-tests.md, skills/evergreen-test/references/live-ai-evals.md, protocol/SETUP.md (one skip marker), manifests.
+`EG docs <unit> [--json] [--names]` flags backticked repo paths that do not exist (`missing-path`) and guarantee claims with no test reference (`untested-claim`); `--json` prints [] when clean, each issue with a hint; exit 1 on issues. The live-AI recipe: skip without a key, mechanical pass, no judge on the cheap tier.
+verified: python scripts/test_evergreen.py (146 tests OK); EG docs skills, protocol, templates clean
 ### C-20261127-4 · 2026-11-27 · Version 1.4.1: evergreen-setup screens outside skills before install
 because: L-050; harvest improvements chain item 12 (untrusted-input audit in the install path)
 files: skills/evergreen-setup/SKILL.md (Step 3), LEARNINGS.md, manifests.
@@ -73,6 +213,10 @@ because: user request; the protocol, CLI and skills have held steady across the 
 files: plugin.json, .claude-plugin/plugin.json
 No change in behaviour from 0.18.5. Breaking changes to the protocol or `evergreen.py` commands will need a 2.0.
 
+### C-20261030-1 · 2026-10-30 · `worth` also scores the mean grader score, with its own noise margin
+- because: the ludowright eval of 2026-10-30 (outcome-8: mean score 0.85 against 0.65, but all-pass 40% against 20% sat inside a 57-point margin, so the verdict ignored the only measured edge)
+- files: scripts/evergreen_worth.py (`ab_report`, `verdict`, `render`), scripts/test_evergreen.py (`test_ab_mean_score_separates_when_all_pass_ties`)
+- `ab_report` adds score_with, score_without, score_delta and score_margin (two Welch standard errors, floored at 5 points; a run without a score counts its pass as 0 or 1). When all-pass ties inside its margin but the score gain clears the score margin, the verdict is KEEP or TRIM on the score. ludowright outcome-8 stays CUT: +20 against a 23-point score margin.
 ### C-20261107-1 · 2026-11-07 · Version 0.18.5: A/B run folders no longer name the skill
 because: a sfxwright baseline read the skill's name in its temp folder (`ab-sfxwright-...`), searched the disk, found the installed plugin and used it, so the without arm was not without. Baselines measured before this version may be contaminated the same way when the skill is installed.
 files: scripts/evergreen_ab.py, scripts/test_evergreen.py
@@ -124,6 +268,50 @@ files: skills/evergreen-test/SKILL.md (Step 2).
   with spaces and run through the shell, so an interpreter under `C:\Program Files` ran as `C:\Program`. The parts
   are now quoted (`list2cmdline` on Windows, `shlex.join` elsewhere).
 
+### C-20261023-3 · 2026-10-23 · Verify-at-use claims re-checked: Claude Code 2.1.310
+- because: R-20261023-1
+- files: evergreen.json (volatile_claims)
+- Newest Claude Code is 2.1.310 (2026-10-23); plugin eval docs, the AGENTS.md rule, the skills paths and the SessionEnd budget are unchanged (2.1.300 only fixed SessionEnd hooks skipped on exit with a background command running). Both due claims stamped.
+
+### C-20261022-1 · 2026-10-22 · `register` skips session scratchpad copies; `unregister` fails on no match
+- because: L-039 recurred as a third shape: three registry entries pointed at a 2026-10-17 refresh session's scratchpad copies (everwrite, unity-agent-mcp, game-snapshots), so every session-start audit listed duplicates and a phantom `failing-tests:1` on everwrite, whose real unit was clean. Pruning them, `unregister` printed "unregistered" for three paths that matched nothing
+- files: scripts/evergreen.py (`is_scratch_copy`, `register`, `unregister`, `cmd_register`, `cmd_unregister`), scripts/test_evergreen.py, LEARNINGS.md (L-039)
+- `register` ignores any path with both `claude` and `scratchpad` components, and `evergreen.py register` exits 1 on one. `unregister` returns whether it removed anything and the command exits 1 with "not registered" otherwise. New test fails on the old code and passes now; suite 123 passed, 1 skipped.
+
+### C-20261015-1 · 2026-10-15 · evergreen-refresh Step 1 audits with `--fetch`
+- because: L-039 `fetch-before-refresh` recurred (four "due" units were already refreshed on origin)
+- files: skills/evergreen-refresh/SKILL.md (Step 1: pick the units), LEARNINGS.md (L-039)
+- "Everything due" now runs `audit --brief --fetch` and pulls `behind-origin` clones instead of researching them. Description unchanged.
+
+### C-20261014-3 · 2026-10-14 · Verify-at-use claims re-checked: Claude Code 2.1.299
+- because: verify-at-use check (one search each)
+- files: evergreen.json (volatile_claims)
+- Newest Claude Code is 2.1.299 (2026-10-14), which adds disallowed_tools to plugin eval cases (docs page not yet updated); the AGENTS.md rule also skips .claude/CLAUDE.md; the description cap is adjustable with skillListingMaxDescChars; #40495 still open. All four claims stamped.
+
+### C-20261011-2 · 2026-10-11 · LEARNINGS consolidation: 27 active entries down to 12, LEARNINGS.md 222 lines down to 132
+- because: `evergreen.py lint` reported 27 active entries > consolidate_every 25 and LEARNINGS.md over 200 lines (protocol/LEARNINGS-FORMAT.md §Budgets and consolidation); L-021 promoted by C-20261011-3
+- files: LEARNINGS.md (L-021 Trigger and Status, L-025 rewritten with L-035, new section Moved to the archive), LEARNINGS-ARCHIVE.md (L-035 retired; L-001, L-002, L-003, L-010, L-012, L-020, L-021, L-024, L-026, L-027, L-028, L-029, L-030, L-031 promoted)
+- Promoted, since each rule now lives in code, a test, a template or the protocol and the entry stays as provenance: L-001 (C-20260901-2), L-002 (already in PROTOCOL.md §3, PORTABILITY.md and every skill's Step 0), L-003 (C-20260901-3), L-010 (C-20260903-1), L-012 (C-20260903-4, C-20260903-5), L-020 (C-20260917-2, C-20260923-13), L-021 (C-20261011-3), L-024 (C-20260923-16), L-026, L-027 and L-028 (C-20260930-2), L-029 (C-20261001-1, C-20261001-2), L-030 and L-031 (C-20261001-1). Merged and archived: L-035 into L-025. LEARNINGS.md ends with one index line per archived ID. Left active as candidates for promotion: L-019, L-023, L-025, L-034 (TESTING.md §6) and L-005; L-037, L-038 and L-016 wait on code fixes.
+
+### C-20261011-3 · 2026-10-11 · Lint: an entry inside the Entry shape line, a Search plan that ends the file, dated L- ids
+- because: L-021 (recurred on 2026-10-11 in package-modernize CHANGELOG.md and unity-agent-mcp TESTS.md during a catalog refresh); the same refresh found sitewright's RESEARCH.md reported as missing all four tracks when its Search plan was the last section, and threewright's `L-YYYYMMDD-n` learnings reported as duplicates of `L-YYYYMMDD`
+- files: scripts/evergreen.py (`check_links`: reports an ID inserted inside the `Entry shape:` template line; `lint`: the Search plan regex also ends at end of file; `ID_RE`, `DEF_RE`, `ENTRY_ID_RE`, the learnings heading regex accept `L-YYYYMMDD-n`), scripts/evergreen_sync.py (`ENTRY_HEAD_RE` likewise), scripts/test_evergreen.py (three tests), CHANGELOG.md (the second C-20261003-1 renumbered C-20261003-2)
+- Three false or missed lint results from a 20-unit refresh are now caught or silenced; 119 tests pass.
+
+### C-20261003-1 · 2026-10-03 · Ready for the Claude plugin directory: README discloses hooks, git, files and data flows; manifest links; pinned launcher text; installers downloaded before they run
+- because: user request (submit evergreen to the Claude plugin directory; claude.com/docs/plugins/pre-submission-checklist, read 2026-10-03)
+- files: README.md (new sections Hooks, git and files outside the project; Privacy; One public trunk, many clones: the closing paragraph now matches the public repository), .claude-plugin/plugin.json (documentationUrl, supportUrl, privacyPolicyUrl), setup/RECIPES.md (ollama, uv and claude: download the install script, then run it), agents/evergreen-researcher.md, protocol/PROTOCOL.md §4 and skills/evergreen-new/SKILL.md (`npx skills@1.7.0`), protocol/TESTING.md (`uvx skillsaw==0.21.0`), protocol/LEARNINGS-FORMAT.md, protocol/SETUP.md, skills/evergreen-learn, evergreen-merge and evergreen-worth SKILL.md (wording)
+- The README now names each hook and what it runs, every commit, push, pull request and email the plugin can send and when, the files it writes outside a project, every network route, and the credentials involved (the user's own git and gh logins; an SMTP app password the user sets for the email route); hooks run only in Claude Code and Cowork. The directory's scanner pins launchers and flags piped installers and the word "pass" before a code span, so the pins were tested (`npx skills@1.7.0 --help`, `uvx skillsaw==0.21.0 --help`), the five piped installer recipes became download-then-run pairs that the recipe parser still reads as two commands (each download tested), and six "pass `--flag`" phrasings now say "add" or "exceed". No script change, so the version stays 0.15.0. Checks: the self-test (111 tests, 1 skipped), `claude plugin validate` (one warning: the repository's own CLAUDE.md is not plugin context, as intended), 142 files, none over 256 KiB, no binaries or system files, valid names, no `export-ignore`, `export-subst` or `filter` attributes.
+
+### C-20260928-1 · 2026-09-28 · Claims check: volatile claim 2 now names Claude Code 2.1.283
+- because: R-20260928-1
+- files: evergreen.json (`volatile_claims` item 2), RESEARCH.md (Findings log)
+- Claude Code 2.1.283 (2026-09-25) is the newest release; the AGENTS.md, skills-path and SessionEnd parts of the claim still hold, so only the version and date changed.
+
+### C-20260927-1 · 2026-09-27 · LEARNINGS consolidation: 28 active entries down to 19
+- because: the session-start audit flagged `consolidate:28>25` (protocol/LEARNINGS-FORMAT.md §Budgets and consolidation)
+- files: LEARNINGS.md (L-004, L-006, L-007, L-009, L-011, L-012, L-015, L-017, L-018, L-022), LEARNINGS-ARCHIVE.md (new; L-013 and L-014 retired, the seven promoted entries)
+- Promoted, since each rule now lives in code, a test or the protocol and the entry stays as provenance: L-004 (C-20260901-3), L-006 (C-20260902-1), L-007 (C-20260902-2), L-009 (C-20260903-2), L-011 (C-20260903-3), L-015 (C-20260904-1), L-022 (C-20260923-11). Merged and archived: L-013 into L-018 (both about base64 attachments through a mail connector) and L-014 into L-012 (both about a complete, one-prompt update send). L-017 and L-018 gained the Status line they lacked. Promoted entries moved to LEARNINGS-ARCHIVE.md §Promoted so LEARNINGS.md fits its 200-line budget; L-035's Hypothesis label fixed so lint reads it (renumbered from L-026 to L-031 when the 2026-09-30 upstream pull brought its own L-025 to L-029, and to L-035 when the 2026-10-01 pull brought L-030 and L-031); the cross-repo test IDs in L-026 and L-028 written in the qualified form (threewright:, sitewright:). No active rule was dropped. This fork only: upstream evergreen-protocol has 24 entries, under the threshold.
 ### C-20261023-2 · 2026-10-23 · Social preview picture for the repository, for the 0.17.0 release
 - because: the repository showed GitHub's generated card when a link to it was shared; the README banner is 2.4:1, wider than the 2:1 card
 - files: .github/images/social-preview.jpg (new), .github/images/banner.md (Social preview)
@@ -190,7 +378,7 @@ files: skills/evergreen-test/SKILL.md (Step 2).
 - files: plugin.json (new, Agent Plugins 1.0, 10 of the 18 keywords), .claude-plugin/plugin.json (0.15.1), skills/*/SKILL.md (Maintenance: the shared-unit line)
 - The fifteen skills' links to `../../RESEARCH.md`, `CHANGELOG.md`, `LEARNINGS.md` and `TESTS.md` now point to those files on github.com/m4bwav/evergreen-protocol (master). The sentence still says they sit at the plugin root, so an agent with the plugin installed reads the local copy; `evergreen.py lint` still finds each file name.
 
-### C-20261003-1 · 2026-10-03 · Ready for the Claude plugin directory: README discloses hooks, git, files and data flows; manifest links; pinned launcher text; installers downloaded before they run
+### C-20261003-2 · 2026-10-03 · Ready for the Claude plugin directory: README discloses hooks, git, files and data flows; manifest links; pinned launcher text; installers downloaded before they run
 - because: user request (submit evergreen to the Claude plugin directory; claude.com/docs/plugins/pre-submission-checklist, read 2026-10-03)
 - files: README.md (new sections Hooks, git and files outside the project; Privacy; One public trunk, many clones: the closing paragraph now matches the public repository), .claude-plugin/plugin.json (documentationUrl, supportUrl, privacyPolicyUrl), setup/RECIPES.md (ollama, uv and claude: download the install script, then run it), agents/evergreen-researcher.md, protocol/PROTOCOL.md §4 and skills/evergreen-new/SKILL.md (`npx skills@1.7.0`), protocol/TESTING.md (`uvx skillsaw==0.21.0`), protocol/LEARNINGS-FORMAT.md, protocol/SETUP.md, skills/evergreen-learn, evergreen-merge and evergreen-worth SKILL.md (wording)
 - The README now names each hook and what it runs, every commit, push, pull request and email the plugin can send and when, the files it writes outside a project, every network route, and the credentials involved (the user's own git and gh logins; an SMTP app password the user sets for the email route); hooks run only in Claude Code and Cowork. The directory's scanner pins launchers and flags piped installers and the word "pass" before a code span, so the pins were tested (`npx skills@1.7.0 --help`, `uvx skillsaw==0.21.0 --help`), the five piped installer recipes became download-then-run pairs that the recipe parser still reads as two commands (each download tested), and six "pass `--flag`" phrasings now say "add" or "exceed". No script change, so the version stays 0.15.0. Checks: the self-test (111 tests, 1 skipped), `claude plugin validate` (one warning: the repository's own CLAUDE.md is not plugin context, as intended), 142 files, none over 256 KiB, no binaries or system files, valid names, no `export-ignore`, `export-subst` or `filter` attributes.

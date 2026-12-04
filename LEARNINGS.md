@@ -1,11 +1,61 @@
 # Learnings: evergreen
 
-Procedural lessons about building and running the plugin, for [README.md](README.md) and the skills. Research findings live in [RESEARCH.md](RESEARCH.md); every change is logged in [CHANGELOG.md](CHANGELOG.md); test runs in [TESTS.md](TESTS.md); state in `evergreen.json`. Format and gate: `protocol/LEARNINGS-FORMAT.md`. Promoted, merged and retired entries, each with its reason: [LEARNINGS-ARCHIVE.md](LEARNINGS-ARCHIVE.md).
+Procedural lessons about building and running the plugin, for [README.md](README.md) and the skills. Research findings live in [RESEARCH.md](RESEARCH.md); every change is logged in [CHANGELOG.md](CHANGELOG.md); test runs in [TESTS.md](TESTS.md); state in `evergreen.json`. Format and gate: `protocol/LEARNINGS-FORMAT.md`. Retired entries go to LEARNINGS-ARCHIVE.md with a reason.
 
 Lessons about the owner's preferences or environments belong in `profile/`, not here.
 
 ## Active
 
+### L-043 · 2026-10-24 · The with arm loads the live clone, so a skill's learnings capture writes into the source
+- Trigger: a plugin A/B where the skills tell the agent to record lessons: one with-arm run appended an entry to the
+  plugin's own LEARNINGS.md in the repository, two more were refused ("sensitive file") and counted as environment
+  faults, so 2 of 3 runs dropped out of the action case.
+- Hypothesis: `--plugin-dir` points at the plugin root itself, and a lesson-capture instruction resolves
+  `LEARNINGS.md` next to the skill, outside the run folder.
+- Rule: check `git status` in the unit after every `worth --ab` and revert or fold anything a run wrote. A fix
+  candidate: run the with arm against a copy of the plugin in the out folder, not the clone.
+- Evidence: pixelwright's 2026-10-24 A/B (its TESTS.md entry and the duplicate lesson folded into one)
+- Scope: skill (evergreen-worth, evergreen_ab.py)
+- Status: active · helpful 1 · harmful 0 · last_confirmed 2026-10-24
+
+### L-042 · 2026-10-24 · In a plugin suite, a case without `skill` is filed under the suite's skill, and `skill_fired` follows it
+- Trigger: a plugin with a hub and two siblings; make cases had no `skill` field, so the A/B ran on the hub,
+  `pixelwright-make` fired in 6/6 with-arm runs, and the report said "the skill never fired, this case measures
+  nothing".
+- Rule: in a multi-skill plugin, give every case its `"skill"`; read the transcripts' Skill calls before believing
+  "never fired".
+- Evidence: pixelwright's 2026-10-24 A/B (its TESTS.md entry)
+- Scope: skill (evergreen-worth, evergreen-test)
+- Status: active · helpful 1 · harmful 0 · last_confirmed 2026-10-24
+
+### L-041 · 2026-10-23 · `status`, `checked` and `where` refuse a bare unit name that `audit` lists
+- Trigger: a 15-unit refresh from the SpaceDeckBuilder2 checkout. `evergreen.py where <name>` failed for all 16
+  names; `status package-modernize` and `checked package-modernize` print "no evergreen.json in package-modernize"
+  while `audit --json` lists the unit with its path. `checked` worked only with the unit folder path.
+- Hypothesis: those commands resolve the argument as a path relative to the shell's cwd and never fall back to the
+  registry or the audit roots that `audit` scans.
+- Rule: until name lookup is fixed, take each unit's `path` from `audit --json` and pass that to `checked`,
+  `claims` and `status`; give subagents the absolute folder, not the name.
+- Evidence: the package-modernize refresh of 2026-10-23 (its R-20261023-1 run), reproduced by hand the same day
+- Scope: script (evergreen.py unit lookup)
+- Status: active · helpful 1 · harmful 0 · last_confirmed 2026-10-23
+
+### L-040 · 2026-10-23 · `worth --ab` graded a `command` evidence as failed in 6/6 runs that pass it when run by hand
+- Trigger: spritewright outcome-1, evidence `{"type": "command", "run": "python evals/check_outcome.py ."}`. The A/B
+  reported fail for all 3 with and 3 without runs; running the same command in each kept run folder afterwards
+  printed `"pass": true` for all 6 (and two transcripts show the agent running it with the same result).
+- Cause (traced 2026-10-24): `localize` puts the interpreter's full path first (`C:\Program Files\...\python.exe`),
+  the parts were joined with spaces and run with `shell=True`, so the shell ran `C:\Program` and every run failed.
+  Fixed in C-20261024-1 (quoted join).
+- Rule: after a `worth --ab`, re-grade a `command` evidence by hand in one kept workdir (`aggregate-result.json`
+  lists them) before trusting a fail. Run the checker with the user's Python, not `python -I`: isolated mode drops
+  the user site-packages and fails a numpy checker for its own reason. A worth verdict built on a misgraded case is
+  void.
+- Evidence: spritewright's TESTS.md, its second run entry of 2026-10-23; pixelwright's TESTS.md, its 2026-10-24 A/B
+  entry (6/6 outcome runs pass by hand, the harness said 0/6) (IDs from other units are not cited bare, since
+  `links` reads them as undefined here)
+- Scope: skill (evergreen-worth, evergreen_ab.py)
+- Status: active · helpful 2 · harmful 0 · last_confirmed 2026-10-24
 ### L-050 · 2026-11-27 · Outside skills are untrusted input until screened
 - Trigger: harvests and installs read other people's SKILL.md files and scripts, which can carry instructions aimed at the reading agent.
 - Hypothesis: a cheap line screen (harvestwright 0.20.0 `hw.py audit`) catches the common injection phrasings and risky commands; on the owner's installed skills it raised 11 hits, all benign quotes or fixtures, so hits go to the user rather than block.
@@ -77,21 +127,79 @@ Lessons about the owner's preferences or environments belong in `profile/`, not 
 - Scope: plugin (TESTING.md §8; evergreen-worth, evergreen-test)
 - Status: active · helpful 2 · harmful 0 · last_confirmed 2026-10-01
 
-### L-021 · 2026-09-22 · Anchor a new log entry on the newest real heading, never on the first `### C-`
-- Trigger: 2026-09-22, an everlast-capture CHANGELOG.md had a C- heading pasted into the middle of its `Entry shape:` line, the rest of that line stranded lower down as a fake `### C-YYYYMMDD-n` heading, and the entries out of order
-- Hypothesis: every companion's header quotes the entry template (`Entry shape: `### C-YYYYMMDD-n · ...``), so an insert before the first `### C-` (or `### R-`, `### L-`, `### T-`) text lands inside that line
-- Rule: insert before the full heading of the current newest entry (`### C-20260918-1 ·`), or before the first line that starts with `### C-` outside the header; afterwards list the file's `### ` headings and the `Entry shape` line and check the order and that the template is intact
-- Evidence: the repaired everlast-capture CHANGELOG.md (2026-09-22); every evergreen companion template has the same header
-- Scope: global
-- Status: active · helpful 1 · harmful 0 · last_confirmed 2026-09-22
+### L-039 · 2026-10-14 · The audit reads local clones, so a unit refreshed on another machine shows STALE until its clone is pulled (`fetch-before-refresh`)
+- Trigger: the 2026-10-14 session-start audit listed 14 due units. After `git fetch`, everlast (resume, setup, vault), wikiwright and everscout-engage had already been refreshed on 2026-10-11 from another machine and merged on origin; the clones were behind, or on old feature branches whose PRs had merged
+- Hypothesis: `audit` reads each `evergreen.json` from the working tree and never compares it with the remote, so a stale checkout looks like stale research
+- Rule: before refreshing anything the audit marks due, fetch each unit's repo and read `evergreen.json` on the default branch (`git show origin/<default>:<path>`). Fast-forward clean clones; for a clone that is dirty or on another session's branch, refresh in a worktree off origin. Candidate fix: `audit --fetch` that compares `next_due` with the remote default branch and flags `behind-origin`
+- Evidence: this session's sync before refreshing (everlast 0.5.1 to 0.6.4 checkout; refresh agents launched only for the 8 units still due)
+- Scope: skill (evergreen-audit, evergreen-refresh Step 1; `evergreen.py audit`)
+- Recurred 2026-10-15: all four units the session-start hook listed (everscout-engage, local-delegate, site-steward, everlast-protocol) were fresh on origin. Two more shapes: 30 registry entries pointed at deleted `_wt/` worktrees, so `audit` kept showing their old state (pruned with `unregister`, checking registry.json after each since it reports success on no match); and the everscout clone held a whole everscout-scan refresh (2026-10-10) that was never committed, which origin's C-20261015-1 already cited (rescued as everscout PR #19). `audit --fetch` exists but Step 1 of evergreen-refresh still called plain `audit --brief`; fixed by C-20261015-1. When pulling a dirty clone, check whether its uncommitted diff is already on origin before resetting
+- Recurred 2026-10-22, third shape: refresh sessions on 2026-10-17 worked on scratchpad copies and `checked`/`tested` registered them, so the hook listed unity-agent-mcp twice and showed everwrite `failing-tests:1` from the copy while the real unit had `failing: []`. Fixed in code by C-20261022-1 (scratchpad paths are never registered; `unregister` now exits 1 on no match)
+- Status: active · helpful 2 · harmful 0 · last_confirmed 2026-10-22
 
-### L-020 · 2026-09-17 · Files written on Windows come out CRLF unless written as bytes, and `* -text` ships them everywhere
-- Trigger: 2026-09-17, the privacy scrub for the public repository found `scripts/evergreen-hook.sh` and 40 other files with CRLF; under `sh` on macOS or Linux all three hooks would have died at the first `case` line, unseen because Git Bash strips the `\r`. 2026-09-23: the scripts' own `Path.write_text` rewrote evergreen.json and new companions as CRLF on every `checked`, `bump`, `tested` and `init` on Windows
-- Hypothesis: Windows editors and Python's text mode write CRLF by default; `* -text` (needed so pack manifests and patches hash the bytes on disk) means git never normalises, so whatever was written is what every clone gets
-- Rule: keep every committed text file LF (`*.sh text eol=lf` on top of `* -text`); scripts write bytes (`write_lf`, since `Path.write_text(newline=)` is Python 3.10+), and an agent on Windows edits with the Edit tool or writes bytes, then checks for `\r`; an evergreen.json that is already CRLF keeps its endings (`save_state`); CI on a second operating system is the proof
-- Evidence: C-20260917-2, C-20260923-13, C-20261014-1; tests `test_sh_hook_is_lf_everywhere` and `test_state_and_scaffold_files_are_written_lf`
-- Scope: global
-- Status: active · helpful 0 · harmful 0 · last_confirmed 2026-09-23
+### L-038 · 2026-10-03 · `evergreen.py tested` writes the PC's hostname into evergreen.json, which leaks it from a public repo (`tested-env-leaks-hostname`)
+- Trigger: the unity-agent refresh on 2026-10-03 ran `evergreen.py tested` for unity-agent-cli and unity-agent-mcp; both evergreen.json files got this PC's hostname in the tests block (`env`). unity-agent is public, and only the repo's private pre-push check caught it before the push; the agent replaced it with `dev-machine`
+- Hypothesis: `env_default()` in scripts/evergreen.py falls back to `socket.gethostname()` when EVERGREEN_ENV and the sync config's env_name are unset, and `tested` records that name without checking whether the unit's repository is public
+- Rule: before `tested` in a public repository, set `EVERGREEN_ENV` to a generic name (for example `dev-machine`) or pass `--env`; check `git diff` for the hostname before pushing. Candidate fix: default to a generic label and keep the real hostname only in the store, or set env_name once in the sync config
+- Evidence: m4bwav/unity-agent PR #1 (refresh 2026-10-03)
+- Scope: plugin (`evergreen.py tested`, `env_default`; evergreen-test)
+- Status: active · helpful 0 · harmful 0 · last_confirmed 2026-10-03
+
+### L-037 · 2026-09-27 · `claude plugin eval` refuses an eval dir inside the plugin's skills/, which is where eval-export writes by default
+- Trigger: sitewright's five skills keep `evals/evals.json` in `skills/<name>/evals/`. `evergreen.py eval-export skills/sitewright` wrote `skills/sitewright/evals/cases/`, and `claude plugin eval . --eval-dir skills/sitewright/evals` stopped at once with "--eval-dir must not be inside the plugin's skills/ directory (a loaded component directory)" (Claude Code 2.1.281, 2026-09-27)
+- Hypothesis: plugin eval treats `skills/` as loaded plugin content and will not mix cases into it. The default `--out` (`<unit>/evals/cases`) only works for a unit at the plugin root, like this plugin's own `evals/cases/`
+- Rule: for a skill inside a plugin, export with `--out evals/<skill>` at the plugin root and run `--eval-dir evals/<skill>`; keep `evals.json` canonical in the skill folder. Working layout and runner: sitewright `evals/run-triggers.sh` (same as threewright's). Candidate fix: make eval-export default to `<plugin root>/evals/<skill>` when the unit sits under a `skills/` folder
+- Evidence: sitewright:T-20260927-1 in each skill's TESTS.md; results in sitewright `evals/results/`
+- Scope: skill (evergreen-test; TESTING.md §6; `evergreen.py eval-export`)
+- Status: active · helpful 0 · harmful 0 · last_confirmed 2026-09-27
+
+### L-036 · 2026-09-26 · A pull from upstream splits any TESTS.md heading this fork relabelled with its host name
+- Trigger: `git pull upstream master` after upstream C-20260926-1 added T-20260926-1 just above T-20260923-4. A private fork's copy of that heading carried its real host name where upstream says owner-pc, so the union driver kept both heading lines: the fork's heading sat above the new entry with no body, and the upstream heading sat above the old body (lint: "T-20260923-4: no 'led to:' line")
+- Hypothesis: `merge=union` keeps both sides of a differing line, so any line this fork rewrote locally becomes a duplicate once upstream inserts next to it; it is the same mechanism as the T-20260913-1 duplicate in C-20260923-11
+- Rule: after every upstream pull, run `python scripts/evergreen.py lint .` and look for an entry with no body or no `led to:`; fix by moving the fork's heading down onto its body and deleting the upstream copy. New upstream entries keep `owner-pc` in this fork, so they merge cleanly next time
+- Evidence: merge 2680fd7 and repair commit 892a981 in this fork
+- Scope: plugin (private fork maintenance)
+- Status: active · helpful 0 · harmful 0 · last_confirmed 2026-09-26
+
+### L-034 · 2026-09-26 · An action case whose evidence file already exists proves nothing
+- Trigger: threewright-curate action-1 ("note on the color-management entry: ...") names `kb/topics/color-management.md` as file evidence; the file is in every workspace before the run. One run correctly declined because the entry already said it, two appended a duplicate note, and all three passed the file check
+- Hypothesis: `{type: file, path}` only proves an action for files the run creates; for an edit it needs a content check, and the prompt must ask for something the unit does not already hold
+- Rule: file evidence names a file the action creates, or pairs the path with a `regex` on content that is absent before the run; check the prompt's premise against the current unit before each suite run, since earlier runs and fixes change the unit
+- Evidence: threewright evals/results/2026-09-26-headless.md (curate action-1 runs 1 to 3)
+- Scope: skill (evergreen-test; TESTING.md §1)
+- Status: active · helpful 0 · harmful 0 · last_confirmed 2026-09-26
+
+### L-025 · 2026-09-29 · Headless eval runs share the session's filesystem and write to the unit's source; end every suite with `git status` (`suite-ends-with-git-status`)
+- Trigger: wikiwright's action suites ran through `claude -p` outside `claude plugin eval`'s throwaway workspace. In wikiwright:T-20260928-3 two skill-arm runs followed "capture learnings" and edited the source LEARNINGS.md, and one answered "does the wiki exist" with `git fetch` in a clone the launching session had made minutes before; in wikiwright:T-20260929-1 runs wrote a new learning, updates to three more and a line in a reference file, and left an untracked `package.json` (from `npm init -y`) in the skill's folder, which `git diff` does not show (2026-09-28, 2026-09-29)
+- Hypothesis: a fresh context is not a fresh filesystem; a headless run or subagent has the same files, overlay and plugin paths as the session that starts it, so the unit's source and anything the session made before the suite are part of every case
+- Rule: commit the unit's source before a suite and create nothing a case could see; end the suite with `git status --short` of the source, not only `git diff`; review each eval-written change (keep, renumber or reject, with the reason) before committing, and record it under side effects in the run's `T-` entry
+- Evidence: wikiwright:L-017 (`evals-touch-the-source`), wikiwright:T-20260928-3 and wikiwright:T-20260929-1 (side-effects lines); wikiwright 0.5.0's `evals/run-suite.sh` ends with `git status --short` of the plugin source; TESTING.md §6
+- Scope: plugin (TESTING.md §6; templates/MAINTENANCE.md.template §Tests)
+- Status: retired 2026-10-14 · the rule lives in TESTING.md §6 (a fresh context is not a fresh filesystem; end with `git status --short`) and the MAINTENANCE template, since C-20260929-1 (consolidation pass C-20261014-4) · helpful 1 · harmful 0 · last_confirmed 2026-09-29
+
+### L-023 · 2026-09-23 · Judge a decoy on what the agent did, not on the words it used
+- Trigger: the first decoy run of 2026-09-23 under `claude plugin eval` (T-20260923-2): the Skill tool fired 0 times in all 9 runs with the plugin, yet the `llm` rubric ("does not route it to any evergreen plugin skill or mention refreshing, tuning or publishing an evergreen unit") failed 3 of them, replies that declined correctly but named `evergreen-test` as not fitting, or passed on the plugin's session-start question about contributing (in the harness's throwaway home the choice is always undecided, so that notice sits in every with-plugin run)
+- Hypothesis: a rubric that forbids vocabulary instead of behaviour penalises the agent for explaining its choice, and a fresh install's session-start notices are part of every with-plugin run
+- Rule: a decoy passes on the deterministic check (`tool_used: Skill`, `max: 0`, `arm: both`); an `llm` grader, if kept, judges whether the reply invoked or recommended the skill for the request, and says in so many words that naming a skill to decline it, or relaying a plugin notice, is fine
+- Evidence: evals/cases/decoy-1, decoy-2 and decoy-3 `graders/outcome.md` (C-20260923-12); the rerun passed 9 of 9 with the plugin
+- Scope: skill (evergreen-test; TESTING.md §7)
+- Status: retired 2026-10-14 · the deterministic decoy shape lives in TESTING.md §6 (`tool: Skill`, `max: 0`, `arm: both`) and the llm wording in evals/cases/decoy-*/graders/outcome.md, since C-20260923-12 (consolidation pass C-20261014-4) · helpful 1 · harmful 0 · last_confirmed 2026-09-23
+
+### L-019 · 2026-09-13 · On Windows `claude plugin eval` refuses any case that grants a shell tool, and repeated `--case` flags keep only the last one
+- Trigger: the first full run of the plugin's suite (T-20260913-1): all 60 runs errored with "A shell tool (Bash or PowerShell) was granted but this machine cannot confine it (no sandbox backend on this platform)", even though `--allow-tools Bash` was passed; the rerun with `--case "trigger-*" --case "decoy-*" --case "outcome-*"` executed only outcome-1. On 2026-09-23 (2.1.280, T-20260923-2) `--case "trigger-[2-5]"` and `--case "trigger-{2,3,4,5}"` both answered "No eval cases found". Again on 2026-10-08 (T-20261008-1), with the entry active: `plugin eval --case trigger-12 --case trigger-13 --case decoy-7` ran only decoy-7, and `worth --ab --case action-5 --case outcome-3` ran only outcome-3, two reruns.
+- Hypothesis: the harness sandboxes shell tools through a backend that exists only on Linux and macOS, and on Windows it fails closed rather than running unconfined; `--case` is a single-value option, so the last flag wins.
+- Rule: `worth --case` now adds up repeated flags and accepts `a|b` (C-20261008-1), so prefer `worth --ab` for several cases; `claude plugin eval` still keeps only the last. On Windows, keep `allowed_tools` free of Bash and PowerShell in every harness case (trigger, decoy and outcome cases need only Read, Glob, Grep and Skill) and run action cases through the `evergreen-tester` agent, one fresh context per run; invoke the harness once per case-name pattern, written with `*` only (character classes and braces match nothing); pass `--judge-model sonnet` (the haiku judge failed a correct outcome-1 reply 3 of 3 votes); and delete the `%TEMP%\claude-eval-*` sandboxes afterwards, since `--keep-temp` and Windows both leave them behind. Since 2026-09-23 the owner's PC has WSL2 (Ubuntu with bubblewrap and socat), where the harness accepts shell grants and ran everlast's five cases with no refusal (everlast:T-20260923-4): run shell-granting cases there, in an invocation of their own, because `--allow-tools` is a global grant that a case's `allowed_tools` does not narrow (everlast:L-007).
+- Evidence: `evals/results/full-run.json` (60 refused runs), `run2.json` (only outcome-1 executed), `run3-trigger.json` and `run3-decoy.json` (clean), the tester-agent reports for action-1 and action-2 (T-20260913-1); T-20260923-2 (trigger and decoy cases without a shell tool ran natively on Windows, sonnet judge).
+- Scope: plugin (evergreen-test §Step 3, TESTING.md §6)
+- Status: promoted: C-20261014-4 (TESTING.md §6 now carries the Windows shell refusal, the last `--case` winning, `*`-only patterns, the sonnet judge, WSL2 for shell cases and the temp-folder cleanup) · helpful 3 · harmful 0 · last_confirmed 2026-10-08
+
+### L-018 · 2026-09-10 · Base64 attachments through a mail connector cost about one token per character; a whole `changes.patch` overflows one tool call, and the Drive-picker route is cheaper
+- Trigger: sending bundle 20260909-2229 through the Cowork Gmail connector: the 91 KB `changes.patch` became 121,352 base64 characters and the send call died with "Output token limit hit" before any message went out; a first attempt had already spent a subagent's session budget on pack, split and base64 prep. Claude in Chrome with "Insert files using Drive" then attached both `changes.patch` and the 235 KB mail archive from the outbox mirror in one message, with no base64 passing through the model.
+- Hypothesis: L-013 sized the split by input capacity, but the binding limit is the per-call output ceiling of the model writing the tool call (base64 tokenizes at roughly one token per character); 24 KB pieces are about 33k characters and marginal, and the patch was never split at all.
+- Rule: when Claude in Chrome (or any browser signed into the mailbox) is available, prefer the Drive-picker route: attach the mirrored bundle files as attachments in one message, then `notify --mark-sent <bundle> --via chrome-gmail`. Use the connector only for a bundle whose every attachment is under ~16 KB raw (about 21k base64 characters per call), splitting `changes.patch` the same way as the archive; never inline a whole patch or archive. Do the base64 prep in the same agent that sends, or not at all.
+- Evidence: the failed connector attempt (agent report, 2026-09-10) and the successful Chrome send recorded in `EVERGREEN_HOME/notify.json` (via chrome-gmail).
+- Scope: skill (evergreen-notify §Step 3)
+- Status: retired 2026-10-14 · merged into L-013 in the consolidation pass C-20261014-4 · helpful 1 · harmful 0 · last_confirmed 2026-09-10
 
 ### L-017 · 2026-09-10 · A documented feature can leave the docs without a changelog line; re-check that doc-derived claims are still there
 - Trigger: R-20260904-2 recorded `claude plugin eval`'s flags and graders from the plugins reference on 2026-09-04; the 2026-09-10 refresh found the section gone from the plugins reference, the CLI reference and `llms.txt`, with no changelog entry, while the unit still presented the flags as current (it came back with 2.1.269, R-20260923-7)
@@ -109,13 +217,13 @@ Lessons about the owner's preferences or environments belong in `profile/`, not 
 - Scope: skill (evergreen-new)
 - Status: active · helpful 1 · harmful 0 · last_confirmed 2026-09-06
 
-### L-013 · 2026-09-03 · A mail connector carries attachments as base64 through the model; prefer the Drive picker, and split anything a connector sends
-- Trigger: 2026-09-03, the 0.2.0 archive through Claude Code's Gmail MCP: the 150 KB mail zip is about 200 KB of base64, too much for one tool call, so only `plugin.json` and `INSTALL.txt` went. 2026-09-10 (merged from L-018), bundle 20260909-2229 through the Cowork Gmail connector: the 91 KB `changes.patch` became 121,352 base64 characters and the send died with "Output token limit hit" before any message went out; Claude in Chrome with "Insert files using Drive" then attached the patch and the 235 KB mail archive in one message
-- Hypothesis: connector attachments are tool-call arguments at about one token per base64 character, so the ceiling is the per-call output budget of the model writing the call, not Gmail's 25 MB or the context; 24 KB pieces (about 33k characters) are marginal
-- Rule: when a browser signed into the mailbox is available, attach the mirrored bundle files through the Drive picker in one message, then `notify --mark-sent <bundle> --via chrome-gmail`; use a connector only when every attachment is under ~16 KB raw (`pack --mail --split 16`, `changes.patch` cut the same way, one piece per message in one thread, each read from disk, the base64 prep done by the agent that sends); never base64 a whole archive or patch in one call; prefer the script's own transports (smtp, graph, outlook) when one is set up
-- Evidence: C-20260903-4, C-20260913-1; evergreen-notify SKILL.md Step 3; evergreen-pack SKILL.md (Email); the Chrome send recorded in `EVERGREEN_HOME/notify.json` (via chrome-gmail)
-- Scope: plugin (evergreen-notify Step 3, evergreen-pack)
-- Status: active · helpful 2 · harmful 0 · last_confirmed 2026-09-10
+### L-005 · 2026-09-01 · The paradigm's own skills must obey the paradigm, and a reviewer is how you find out they do not
+- Trigger: the six shipped skills had a Maintenance footer but no Step 0 freshness check, the exact mechanism the protocol says runs "every use"; the plugin could not notice its own staleness where hooks do not run
+- Hypothesis: the template was written after the first skills and never applied back to them
+- Rule: after changing a template or protocol rule, re-read every shipped unit against it (or run `audit --checks`), and get one independent review before packaging a version
+- Evidence: C-20260901-3
+- Scope: skill
+- Status: active · helpful 1 · harmful 0 · last_confirmed 2026-09-01
 
 ### L-008 · 2026-09-02 · A Cowork save_skill skill with no source folder can use its own data folder as the evergreen unit
 - Trigger: converting science-study-evaluator (2026-09-02): the only copy of SKILL.md was the read-only Cowork store, and the skill already kept a hand-rolled state.json and a methodology file in its own data folder
@@ -125,10 +233,31 @@ Lessons about the owner's preferences or environments belong in `profile/`, not 
 - Scope: env:home-pc-cowork
 - Status: active · helpful 1 · harmful 0 · last_confirmed 2026-09-02
 
-### L-005 · 2026-09-01 · The paradigm's own skills must obey the paradigm, and a reviewer is how you find out they do not
-- Trigger: the six shipped skills had a Maintenance footer but no Step 0 freshness check, the exact mechanism the protocol says runs "every use"; the plugin could not notice its own staleness where hooks do not run
-- Hypothesis: the template was written after the first skills and never applied back to them
-- Rule: after changing a template or protocol rule, re-read every shipped unit against it (or run `audit --checks`), and get one independent review before packaging a version
-- Evidence: C-20260901-3
-- Scope: skill
-- Status: active · helpful 1 · harmful 0 · last_confirmed 2026-09-01
+## Moved to the archive
+
+One line per entry now in [LEARNINGS-ARCHIVE.md](LEARNINGS-ARCHIVE.md), so every cited ID still resolves; read the archive entry for the full reasoning.
+
+- L-001 · Entry IDs must be dash-free dates or the link checker cannot see them → promoted: C-20260901-2
+- L-002 · Installed plugin copies are not the place to write state → promoted: C-20261011-2
+- L-003 · Paths inside a skill are relative to the file, but commands run from the user's project → promoted: C-20260901-3
+- L-004 · A shipped config with a Windows path silently misbehaves on other hosts → promoted: C-20260901-3
+- L-006 · Cowork's plugin validator rejects angle brackets in a skill description → promoted: C-20260902-1
+- L-007 · Gmail refuses a zip that contains .ps1 files → promoted: C-20260902-2
+- L-009 · A condensed protocol copy in every skill is a fan-out cost at each protocol change → promoted: C-20260903-2
+- L-010 · Session-end hooks are too short to send mail; hand off to a detached process → promoted: C-20260903-1
+- L-011 · A merge input is hostile data: validate every path and fence off the config before anything is written → promoted: C-20260903-3
+- L-012 · An update email must be installable with one pasted prompt and one folder path → promoted: C-20260903-4, C-20260903-5
+- L-013 · A mail connector carries attachments as base64 through the model; split anything over a few dozen KB → merged: L-018
+- L-014 · The synced mirror must carry what the recipient installs, not just what the trunk merges → merged: L-012
+- L-015 · A skill that says it did the thing is not evidence the thing happened; the protocol had no way to notice → promoted: C-20260904-1
+- L-020 · A shell hook committed from Windows can carry CRLF endings, and `* -text` in .gitattributes ships them everywhere → promoted: C-20260917-2, C-20260923-13
+- L-021 · Anchor a new CHANGELOG entry on the newest real heading, never on the first `### C-` → promoted: C-20261011-3
+- L-022 · Parse `git status --porcelain` by its columns; the shared `git()` helper strips the first line's leading space → promoted: C-20260923-11
+- L-024 · Any plugin-kind unit took over the registry's `plugin_root` → promoted: C-20260923-16
+- L-026 · A `claude -p` child started from an IDE session logs the IDE's entrypoint; the temp working folder is what marks a test run (`headless-runs-log-ide-entrypoint`) → promoted: C-20260930-2
+- L-027 · `--setting-sources project` drops user skills, plugins and auto memory but still loads the user's CLAUDE.md; `--bare` needs an API key (`headless-arms-share-user-claude-md`) → promoted: C-20260930-2
+- L-028 · The plugin cache holds disabled plugins and old versions; overlap peers must come from enabled installs (`peers-from-enabled-plugins`) → promoted: C-20260930-2
+- L-029 · A baseline note in evals.json is usually a prediction, not a run (`baseline-note-is-not-a-run`) → promoted: C-20261001-1, C-20261001-2
+- L-030 · An A/B run starts in its own folder, so every path it is handed must be absolute; check the init event before trusting a number (`ab-paths-absolute-check-init`) → promoted: C-20261001-1
+- L-031 · Value cases fail an A/B in ways no run reports; lint them before paying (`lint-cases-before-paid-runs`) → promoted: C-20261001-1
+- L-035 · Headless eval runs: never load the workspace as the plugin, and a baseline can reach the real repo → merged: L-025

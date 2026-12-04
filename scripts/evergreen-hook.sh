@@ -5,6 +5,8 @@
 #                (`notify --if-changed --from-hook --detach`: with update.transport git that is `publish`, a commit and
 #                push to the trunk repository or an update branch + PR; with email, the mailer) because SessionEnd
 #                hooks share a 1.5 s budget.
+#   Stop         (argument "stop"): once per session that merged a PR, cut a release or published and ran no
+#                wrap-up, block with a request for one (`wrapup-gate`; EVERGREEN_WRAPUP_GATE=0 turns it off).
 #   PostToolUse  (argument "use", matcher Skill): append the Skill invocation from the JSON payload on stdin to
 #                EVERGREEN_HOME/uses.jsonl (`use-log`). Prints nothing: PostToolUse stdout can reach the model.
 #   PostToolUse  (argument "worth", matcher Write|Edit|MultiEdit): when the edited file is a SKILL.md, run the
@@ -36,6 +38,10 @@ if [ "$1" = "end" ]; then
 fi
 if [ "$1" = "worth" ]; then
   printf '%s' "$payload" | $PY "$DIR/evergreen.py" worth-hook 2>/dev/null
+  exit 0
+fi
+if [ "$1" = "stop" ]; then
+  $PY "$DIR/evergreen.py" wrapup-gate 2>/dev/null   # stdin (the hook payload) passes straight through
   exit 0
 fi
 if [ "$1" = "use" ]; then

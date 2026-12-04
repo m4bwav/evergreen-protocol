@@ -13,6 +13,8 @@ wrap-up turns into durable improvements, each with an ID the agent cites while i
   E  errors        failed tool calls grouped by tool and first line, with how often and whether a retry followed
   R  repeats       shell command shapes run three or more times (script or alias candidates), exact repeats twice
   T  token sinks   the largest tool results (a filter, a narrower read or a script would have cost less)
+  W  waste         when the tokenwright plugin is installed: its `tw.py score` sinks (whole reads, repeat reads,
+                   shell cats, big outputs, retries) ranked by carried cost, each with its fix
   S  slow calls    tool calls that took a minute or more (a background run, a cache, a faster route)
   K  notes        markdown outside any repository that the session edited or read, by vault or folder (a hint for
                    where a fact belongs; nothing searches the disk for knowledge bases)
@@ -28,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import re
 import sys
 from collections import Counter, defaultdict
@@ -42,6 +45,50 @@ CORRECTION_RE = re.compile(
     r"\byou (forgot|missed|should|need to|didn'?t)\b|\bplease (don'?t|stop)\b|\bfrom now on\b|\bnext time\b)", re.I)
 DENIAL_RE = re.compile(r"(Permission for this action was denied|doesn'?t want to proceed|user rejected|was blocked by|denied by)", re.I)
 HARNESS_TAG_RE = re.compile(r"<[a-z][a-z0-9_-]*>")  # a part opening with a tag is harness text, not typed words
+# Shipping commands: a session that ran one is worth a wrap-up however short it was (the Stop gate, cmd_gate).
+SHIP_RE = re.compile(r"\b(gh pr merge|gh release create|npm publish|dotnet nuget push|twine upload|cargo publish)\b")
+# What a subagent's report hands back: an explicit `LESSONS:` line, or a sentence admitting the method was bent.
+LESSON_RE = re.compile(r"^\W*LESSONS?\W*:\s*(.+)", re.I)
+BEND_RE = re.compile(r"(rather than (?:with )?(?:a|the) fresh|instead of (?:a|the) (?:fresh|method|rule)|"
+                     r"\bI did (?:this|it)(?: \w+)? myself|skipped (?:the|a) (?:check|test|step)|deviat\w* from|"
+                     r"did not follow|could not (?:run|spawn))", re.I)
+
+
+def scan_lessons(text: str) -> list[str]:
+    """`LESSONS:` lines and rule-bend sentences in a subagent's report (none/nothing values dropped)."""
+    out = []
+    for ln in str(text).splitlines():
+        ln = ln.strip()
+        m = LESSON_RE.match(ln)
+        if m:
+            v = m.group(1).strip()
+            if v.lower().rstrip(".") not in ("none", "nothing", "n/a"):
+                out.append("lesson: " + v[:220])
+        elif BEND_RE.search(ln):
+            out.append("bend: " + re.sub(r"\s+", " ", ln)[:220])
+    return out
+
+
+def subagent_ships(sub_dir: Path) -> list[str]:
+    """Shipping commands run by this session's subagents (their transcripts sit beside the session's)."""
+    out = []
+    for f in sorted(sub_dir.glob("*.jsonl")) if sub_dir.is_dir() else []:
+        for line in f.open(encoding="utf-8", errors="replace"):
+            if not SHIP_RE.search(line):
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            msg = o.get("message") if isinstance(o, dict) and isinstance(o.get("message"), dict) else {}
+            for c in msg.get("content") if isinstance(msg.get("content"), list) else []:
+                if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") in SHELL_TOOLS:
+                    cmd = str((c.get("input") or {}).get("command") or "")
+                    if SHIP_RE.search(cmd):
+                        out.append("[subagent] " + _norm_line(cmd, 140))
+    return out
+
+
 META_PREFIXES = ("<command-","<local-command", "Caveat:", "<system-reminder>", "<task-notification>", "[Request interrupted")
 ERROR_WORD_RE = re.compile(r"(Error|Exception|error:|fatal:|denied|not found|not recognized|No such file|failed)", re.I)
 CMD_RE = re.compile(r"<command-name>/?([A-Za-z0-9:_-]+)</command-name>")
@@ -164,6 +211,7 @@ def harvest(path: Path, top: int = 8) -> dict:
     skills, slash, web, agents = Counter(), Counter(), [], []
     files, reads = set(), set()
     compactions, first_ts, last_ts, cwd = 0, None, None, None
+    ships, lessons = [], []
     with path.open(encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
@@ -233,12 +281,20 @@ def harvest(path: Path, top: int = 8) -> dict:
                             slow.append((int((ts - u["ts"]).total_seconds()), u["name"], summary))
                         is_err = bool(c.get("is_error"))
                         order.append((u["name"], is_err))
+                        cmd = str(u["input"].get("command") or "")
+                        if not is_err and u["name"] in SHELL_TOOLS and SHIP_RE.search(cmd):
+                            ships.append(_norm_line(cmd, 140))
+                        if u["name"] in ("Agent", "Task"):
+                            lessons.extend(scan_lessons(text))
                         if is_err and DENIAL_RE.search(text):
                             denials.append(f"{u['name']}: {summary} -> {_norm_line(text, 160)}")
                         elif is_err:
                             k = (u["name"], _norm_line(text))
                             e = errors.setdefault(k, {"tool": u["name"], "line": k[1], "count": 0, "example": summary, "retried": False})
                             e["count"] += 1
+                    continue
+                if "<agent-message" in _text(content) or "[Subagent hand-back]" in _text(content):
+                    lessons.extend(scan_lessons(_text(content)))  # a background agent's report (isMeta), not the user
                     continue
                 if o.get("isMeta"):
                     continue
@@ -299,6 +355,7 @@ def harvest(path: Path, top: int = 8) -> dict:
         "repos": {k: {**v, "units": sorted(v["units"]), "kinds": dict(v["kinds"])} for k, v in repos.items()},
         "web": web[:top * 2], "web_count": len(web), "agents": agents[:top],
         "subagent_transcripts": len(list(sub_dir.glob("*.jsonl"))) if sub_dir.is_dir() else 0,
+        "ships": (ships + subagent_ships(sub_dir))[:top * 2], "lessons": list(dict.fromkeys(lessons))[:top * 2],
         "notes": notes_touched(files, reads, top),
     }
 
@@ -366,6 +423,31 @@ def summarize_input(name: str, inp: dict) -> str:
     return name
 
 
+def find_tw() -> Path | None:
+    """tokenwright's tw.py: $TOKENWRIGHT_TW, the installed plugin cache, or a sibling checkout. None if absent."""
+    env = os.environ.get("TOKENWRIGHT_TW")
+    if env and Path(env).is_file():
+        return Path(env)
+    hits = sorted(claude_dir().glob("plugins/**/skills/tokenwright/scripts/tw.py"), key=lambda q: q.stat().st_mtime)
+    if hits:
+        return hits[-1]
+    sib = Path(__file__).resolve().parents[2] / "tokenwright" / "skills" / "tokenwright" / "scripts" / "tw.py"
+    return sib if sib.is_file() else None
+
+
+def tw_sinks(path: Path, top: int) -> dict | None:
+    """Waste ranked by carried cost, from tokenwright. Optional: the T section stands on its own without it."""
+    tw = find_tw()
+    if not tw:
+        return None
+    try:
+        r = subprocess.run([sys.executable, str(tw), "score", str(path), "--json", "--top", str(top)],
+                           capture_output=True, text=True, timeout=120)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
 def render(h: dict) -> str:
     t = h["tokens"]
     out = [f"# Wrap-up harvest: session {h['session']}",
@@ -386,6 +468,11 @@ def render(h: dict) -> str:
     sec("Repeated command shapes (R)", [f"- R{i}: `{r['shape']}` x{r['count']}" for i, r in enumerate(h["repeats"], 1)] +
         [f"- R{len(h['repeats']) + i}: exact repeat x{r['count']}: `{r['command'][:140]}`" for i, r in enumerate(h["exact_repeats"], 1)])
     sec("Token sinks, results over ~2k tokens (T)", [f"- T{i}: ~{s['tokens']:,} tokens from {s['tool']}: {s['call']}" for i, s in enumerate(h["token_sinks"], 1)])
+    w = h.get("waste")
+    if w:
+        sec(f"Waste by carried cost (W, tokenwright tw.py score: ~{w.get('carried_cache_read_tokens', 0):,} cache-read tokens carried)",
+            [f"- W{i}: ~{x['tokens']:,} tokens, carried ~{x['carried']:,}: {x['kind']}: {x['what']} | fix: {x['fix']}"
+             for i, x in enumerate(w.get("sinks", []), 1)])
     sec(f"Slow calls, {SLOW_SECONDS} s or more, by total time (S)",
         [f"- S{i}: {s['total']} s total ({s['count']}x, longest {s['seconds']} s) {s['tool']}: {s['call']}" for i, s in enumerate(h["slow"], 1)])
     sec("Skills and commands used", [f"- {k} x{v}" for k, v in sorted({**h["skills"], **{'/' + k: v for k, v in h["slash_commands"].items()}}.items())])
@@ -398,6 +485,8 @@ def render(h: dict) -> str:
     rows = [f"- K{i}: {n['path']}{' (vault)' if n['vault'] else ''}: {n['edited']} edited, {n['read']} read" for i, n in enumerate(h["notes"], 1)]
     sec("Notes and vaults outside any repository, edited or read (K)", rows)
     sec(f"Web research ({h['web_count']} calls)", [f"- {w}" for w in h["web"]])
+    sec("Shipped: merges, releases, publishes (P)", [f"- P{i}: {s}" for i, s in enumerate(h.get("ships", []), 1)])
+    sec("Subagent lessons and rule bends (L)", [f"- L{i}: {s}" for i, s in enumerate(h.get("lessons", []), 1)])
     if h["agents"] or h["subagent_transcripts"]:
         sec("Subagents", [f"- {a}" for a in h["agents"]] + [f"- {h['subagent_transcripts']} subagent transcripts beside the session (not harvested)"])
     out.append("\nNext: gate each candidate (skills/evergreen-wrapup Step 2); most lines are noise.")
@@ -411,10 +500,47 @@ def cmd_wrapup(a):
               "harvest from the conversation instead", file=sys.stderr)
         raise SystemExit(1)
     h = harvest(path, a.top)
+    h["waste"] = tw_sinks(path, a.top)
     print(json.dumps(h, indent=1, default=str) if a.json else render(h))
 
 
+def gate_reason(data: dict, mark_dir: Path) -> str:
+    """Stop-hook body: once per session that shipped something and ran no wrap-up, a block asking for one; else ''."""
+    if data.get("stop_hook_active") or os.environ.get("EVERGREEN_WRAPUP_GATE") == "0":
+        return ""
+    path = Path(str(data.get("transcript_path") or ""))
+    if not path.is_file():
+        return ""
+    h = harvest(path)
+    if not h["ships"] or any("wrapup" in k or "wrap-up" in k for k in list(h["skills"]) + list(h["slash_commands"])):
+        return ""
+    marker = mark_dir / (str(data.get("session_id") or path.stem) + ".asked")
+    if marker.exists():
+        return ""
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(datetime.now().isoformat(), encoding="utf-8")
+    shown = "; ".join(h["ships"][:3]) + (" ..." if len(h["ships"]) > 3 else "")
+    reason = (f"evergreen: this session shipped ({len(h['ships'])}: {shown}) and has not been wrapped up. Before "
+              "ending, run the wrap-up (evergreen-wrapup): its harvest now lists what shipped (P) and the lessons and "
+              "rule bends the subagents reported (L); gate them and route the survivors. Nothing worth keeping: say "
+              "so in one line. Turn this off with EVERGREEN_WRAPUP_GATE=0.")
+    return json.dumps({"decision": "block", "reason": reason})
+
+
+def cmd_gate(a):
+    try:
+        data = json.loads(sys.stdin.read() or "{}")
+        home = Path(os.environ.get("EVERGREEN_HOME") or Path.home() / ".evergreen")
+        out = gate_reason(data if isinstance(data, dict) else {}, home / "wrapup-asked")
+    except Exception:
+        out = ""  # a hook never fails the session
+    if out:
+        print(out)
+
+
 def add_parsers(sp, common):
+    g = sp.add_parser("wrapup-gate", parents=[common], help="Stop hook body (stdin JSON): ask once for a wrap-up when the session shipped")
+    g.set_defaults(fn=cmd_gate)
     s = sp.add_parser("wrapup", parents=[common], help="harvest a session transcript for the wrap-up: corrections, refusals, errors, repeats, token sinks, slow calls, files and stores touched")
     s.add_argument("--session", help="a session id or a transcript path (default: the most recently written transcript, the current session)")
     s.add_argument("--json", action="store_true")

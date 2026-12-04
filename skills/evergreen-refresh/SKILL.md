@@ -16,7 +16,7 @@ Read `<plugin root>/evergreen.json`. If `contradiction` is set or today is on or
 ## Step 1: pick the units
 
 - Named unit: locate its folder (it holds `evergreen.json`). Skills live under the plugin's `skills/`, the user's skill roots, or `EVERGREEN_HOME/units/`; codemaps under `EVERGREEN_HOME/maps/`.
-- "Everything due": `EG audit --brief` (or read each registered `evergreen.json`) and take the STALE ones. Do the plugin itself first if it is due.
+- "Everything due": `EG audit --brief --fetch` (or read each registered `evergreen.json` on its remote's default branch) and take the STALE ones; a `behind-origin` unit was refreshed elsewhere, so pull its clone instead of researching it (LEARNINGS `fetch-before-refresh`). Do the plugin itself first if it is due.
 - Installed read-only copy: work on `evergreen.json.source` instead and note that a reinstall is needed if the main file changes.
 - Tier `none` units have no research; tell the user and stop (learnings still apply via `evergreen-learn`).
 

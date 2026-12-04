@@ -94,6 +94,9 @@ python scripts/evergreen.py map-init <repo>         # codemap unit in the store
 python scripts/evergreen.py drift <map> [--update-sha]
 python scripts/evergreen.py links <unit>  |  lint <unit>  |  flag <unit> --contradiction "why"   # lint also checks typed Related: lines
 python scripts/evergreen.py test-init <unit>       # add evals/evals.json, TESTS.md and the tests block to an existing skill
+python scripts/evergreen.py trigger-lint <unit>|--all [--margin 0.1]   # free word-overlap check: triggers beat decoys on the description
+python scripts/evergreen.py trigger-probe <unit> [--case ID] [--runs N] [--description TEXT]   # live trigger check, claude -p stopped at the first tool call (model runs)
+python scripts/evergreen.py stall <unit>|--all [--rounds 2]   # tune loop stalled: bucket the TESTS.md failures (artifact, grader, infra, structural, variance)
 python scripts/evergreen.py eval-export <unit> [--out <dir>] [--force]   # write `claude plugin eval` case folders from evals/evals.json
 python scripts/evergreen.py tested <unit> --passed 5 --failed 1 --failing action-1 --harness tester --note "..."
 python scripts/evergreen.py failed <unit> --case action-1 --class no-op --note "..."   # failure in use; says whether research comes first
@@ -103,6 +106,7 @@ python scripts/evergreen.py worth <skill> --lite                       # quick s
 python scripts/evergreen.py worth <skill> --heavy --model sonnet --out <dir> [--max-usd 15]   # probe + A/B + top-ups inside the margin
 python scripts/evergreen.py worth <repo> <repo> ... --triage                     # a catalog ranked by cost per use, with usage, baselines, failure modes and gaps
 python scripts/evergreen.py worth <skill> --probe | --ab [--case 'action-*'] [--runs 3]   # what a fresh model already knows; headless A/B on any OS
+python scripts/evergreen.py worth-gate <skill> --before <dir> --after <dir> --mechanism turns   # keep a trim only if quality, cost and the mechanism all pass
 python scripts/evergreen.py worth <skill> --set FIX|SUPERSEDED|... --why '...'     # record a person's ruling
 python scripts/evergreen.py setup <unit> [--harness codex] [--script <path>] [--log]   # what it needs here: checks, recipes for this OS and harness
 python scripts/evergreen.py setup <unit> --record <id> --env linux/apt --how "`sudo apt-get install -y x`" --tags admin --verified   # what worked

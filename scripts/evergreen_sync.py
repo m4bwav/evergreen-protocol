@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evergreen as eg  # noqa: E402
 
 LOG_FILES = {"CHANGELOG.md", "RESEARCH.md", "LEARNINGS.md", "TESTS.md"}
-ENTRY_HEAD_RE = re.compile(r"^###\s+((?:R|C|T)-\d{8}-\d+|L-\d{3,})\b")  # R-, C-, T- share the dated scheme; L- is a running number
+ENTRY_HEAD_RE = re.compile(r"^###\s+((?:R|C|T)-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,})\b")  # R-, C-, T- share the dated scheme; L- is a running number
 PATCH_BEGIN = "-----BEGIN EVERGREEN PATCH-----"
 PATCH_END = "-----END EVERGREEN PATCH-----"
 TRANSPORTS = ("outlook", "graph", "smtp", "compose-url")
@@ -786,7 +786,7 @@ def detach_self(args: list[str]) -> None:
     lf.write(f"\n[{datetime.now().strftime('%Y-%m-%dT%H:%M')}] detached: {' '.join(args)}\n")
     kw["stdout"], kw["stderr"] = lf, subprocess.STDOUT
     if os.name == "nt":
-        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
+        kw["creationflags"] = 0x00000200 | 0x08000000  # NEW_PROCESS_GROUP | NO_WINDOW; DETACHED_PROCESS would cancel NO_WINDOW, and every git or gh child would flash its own console
     else:
         kw["start_new_session"] = True
     subprocess.Popen(cmd, **kw)
