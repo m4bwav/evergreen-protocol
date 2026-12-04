@@ -10,6 +10,11 @@ Every change to the plugin ([README.md](README.md), `protocol/`, `skills/`, `scr
 
 Entry shape: `### C-YYYYMMDD-n · date · one-line summary`, then `because:`, `files:`, and what changed. Cite section headings, not line numbers.
 
+### C-20261204-20 · 2026-12-04 · `.gitattributes`: `* text=auto eol=lf` replaces `* -text`
+because: PR #47 was saved with CRLF and rewrote whole files, so its merge conflicted on line endings rather than content; `* -text` stored whatever bytes a branch had. `eol=lf` also keeps the worktree LF under autocrlf, which was the reason for `-text`.
+files: .gitattributes, protocol/PORTABILITY.md (renormalised from CRLF to LF), CHANGELOG.md.
+verified: a CRLF file added on this branch is stored as LF (`git ls-files --eol` i/lf); a clone with `core.autocrlf=true` checks out LF and shows a clean status; python -m pytest scripts/test_evergreen.py passes.
+
 ### C-20261204-19 · 2026-12-04 · HarvestTargetsTest no longer reads this machine's registered units
 because: `test_github_query_target_and_top_diff` failed on master (`cmd_top` returned 1): `discover()` always adds the units in the registry, so on a machine whose registered units have github query targets the fake fetch ran out of canned results ("list index out of range") for them.
 files: scripts/test_evergreen.py (HarvestTargetsTest patches `load_registry` to an empty registry), CHANGELOG.md.

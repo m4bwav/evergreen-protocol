@@ -1,7 +1,7 @@
-# No line-ending conversion anywhere: pack manifests, baselines and `git apply --3way` all hash the bytes on disk,
-# and Git for Windows' autocrlf default would make the worktree differ from the blobs.
-* -text
-# Shell hooks must be LF on every platform (sh on Mac and Linux rejects CRLF); the whole tree is kept LF.
+# Text is stored and checked out as LF everywhere (C-20261204-20): a branch saved with CRLF (PR #47 rewrote whole
+# files that way) is normalised on commit instead of conflicting, and Git for Windows' autocrlf cannot make the
+# worktree differ from the blobs, so pack manifests, baselines and `git apply --3way` still hash matching bytes.
+* text=auto eol=lf
 *.sh text eol=lf
 
 # The logs are append-only entry lists (PROTOCOL.md section 2): when two clones add entries to the same spot, keep both.
