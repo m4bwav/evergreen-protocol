@@ -15,7 +15,7 @@ Read `<plugin root>/evergreen.json`. If `contradiction` is set or today is on or
 
 ## Step 1: is there a map already?
 
-Compute the slug: `EG map-slug <repo-path>`. Look in `EVERGREEN_HOME/maps/<slug>/` (`EG home` prints the store) and, if the repo has one, `docs/CODEMAP.md`. Found one: `EG drift <map>` (or `git log --oneline <sha>..HEAD | wc -l`). Read the map, note its coverage line and "Not explored" section, and treat everything as leads to verify, not facts. Drift past threshold or the calendar due: re-verify the sections the changed directories touch as part of the work, then update the sha (`EG drift <map> --update-sha`).
+Compute the slug: `EG map-slug <repo-path>`. Look in `EVERGREEN_HOME/maps/<slug>/` (`EG home` prints the store) and, if the repo has one, `docs/CODEMAP.md`. Found one: `EG drift <map>` (or `git log --oneline <sha>..HEAD | wc -l`). Read the map, note its coverage line and "Not explored" section, and treat everything as leads to verify, not facts. Drift past threshold or the calendar due: re-verify the sections the changed directories touch as part of the work, then update the sha (`EG drift <map> --update-sha`). When the map covers only part of the repo, scope drift to it once with `EG drift <map> --watch src/,docs/design/` so churn elsewhere does not count.
 
 ## Step 2: answer the question, mapping as you go
 

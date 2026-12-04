@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+# harvestwright: as-non-discriminating https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/analyzer.md tier A 2026-12-04
+# harvestwright: as-adoption-gates https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04
+# harvestwright: gh-essaymaster https://github.com/eyaltoledano/essaymaster tier - 2026-11-28 (drift --watch)
+# harvestwright: reef-ace-playbook https://github.com/Human-Agent-Society/reef/tree/main/recipes/ace tier A 2026-12-03 (lint duplicate learnings)
+# harvestwright: as-stream-trigger-detect https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/scripts/run_eval.py tier A 2026-12-04 (trigger-probe)
+# harvestwright: as-blind-comparator https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/comparator.md tier A 2026-12-04 (worth-blind)
+# harvestwright: alla-eval-tiers https://github.com/Shubhamsaboo/awesome-llm-apps/tree/main/agent_skills/evals tier A 2026-12-03 (trigger-lint)
+# harvestwright: as-noise-floor https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (worth --power)
+# harvestwright: as-stall-buckets https://github.com/anthropics/skills/tree/6e83444/skills/claude-api/shared/evals/eval-hillclimb.md tier A 2026-12-04 (stall)
 """Self-test for evergreen.py. Run: python scripts/test_evergreen.py"""
 import contextlib
 import hashlib
@@ -45,6 +54,190 @@ def run(st, ms, now=NOW):
         seen.append(st["interval_days"])
         now = now + timedelta(days=st["interval_days"] or 1)
     return st, seen
+
+
+class DuplicateLearnings(unittest.TestCase):
+    def test_repeated_id_and_folded_title(self):
+        txt = ("### L-001 · 2026-01-01 · Run the  Tests first\n- Rule: a\n"
+               "### L-002 · 2026-01-02 · run the tests FIRST\n- Rule: b\n"
+               "### L-003 · 2026-01-03 · something else\n"
+               "### L-001 · 2026-01-01 · Run the Tests first\n")
+        notes = eg.duplicate_learnings(txt)
+        self.assertEqual(len(notes), 2)
+        self.assertTrue(notes[0].startswith("L-002: same title as L-001"))
+        self.assertTrue(notes[1].startswith("L-001: ID used more than once"))
+
+    def test_clean_file_has_no_notes(self):
+        self.assertEqual(eg.duplicate_learnings("### L-001 · 2026-01-01 · a\n### L-002 · 2026-01-01 · b\n"), [])
+
+
+class StallBuckets(unittest.TestCase):
+    TESTS = """# Tests
+
+### T-20261102-1 · 2026-11-02 · tester · pc · 1/4
+- action-1 · action · no-op · narrated the save; no file
+- trigger-2 · trigger · harness · judge false negative on a correct decline
+- decoy-1 · trigger · environment · plugin not loaded in the throwaway home
+- outcome-3 · outcome · flaky · passed 2 of 3 runs
+- But the reply was long · action · wrong-outcome · prose, not a case list
+
+### T-20261101-1 · 2026-11-01 · tester · pc · 2/3
+- action-1 · action · no-op · narrated the save
+- outcome-2 · outcome · wrong-outcome · wrong total
+"""
+
+    def test_buckets_and_stall(self):
+        rep = eg.stall_report(self.TESTS)
+        got = {r["case"]: r["bucket"] for r in rep["rows"]}
+        self.assertEqual(got, {"action-1": "structural", "trigger-2": "grader", "decoy-1": "infra", "outcome-3": "variance"})
+        self.assertTrue(rep["stalled"])
+        self.assertEqual(rep["run"], "T-20261102-1")
+        self.assertEqual((rep["content_edits_before"], rep["content_edits_after"]), (1, 0))
+
+    def test_single_failure_is_artifact_gap(self):
+        rep = eg.stall_report("### T-1 · d · h · e · 0/1\n- trigger-1 · trigger · undertrigger · not invoked\n")
+        self.assertFalse(rep["stalled"])
+        self.assertEqual(rep["counts"]["artifact"], 1)
+        self.assertEqual(eg.stall_report("no runs yet")["rows"], [])
+
+
+class TriggerProbeTest(unittest.TestCase):
+    """trigger-probe decides from stream-json events; no model is called here."""
+
+    @staticmethod
+    def stream(*blocks):
+        out = []
+        for kind, name, parts in blocks:
+            if kind == "text":
+                out.append({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}})
+                out.append({"type": "stream_event", "event": {"type": "content_block_stop"}})
+                continue
+            out.append({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "name": name}}})
+            for p in parts:
+                out.append({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": p}}})
+            out.append({"type": "stream_event", "event": {"type": "content_block_stop"}})
+        out.append({"type": "stream_event", "event": {"type": "message_stop"}})
+        out.append({"type": "result"})
+        return [json.dumps(e) for e in out]
+
+    def run_probe(self, lines, target, full=False):
+        pr = eg.TriggerProbe(target, full)
+        n = 0
+        for ln in lines:
+            if pr.done:
+                break
+            pr.feed(ln)
+            n += 1
+        return pr, n
+
+    def test_skill_split_across_deltas_fires_and_stops_early(self):
+        lines = self.stream(("tool", "Skill", ['{"ski', 'll": "evergreen:everg', 'reen-test"}']), ("tool", "Bash", ['{}']))
+        pr, n = self.run_probe(lines, "evergreen-test")
+        self.assertTrue(pr.fired)
+        self.assertEqual(pr.first, "Skill(evergreen-test)")
+        self.assertLess(n, len(lines))
+
+    def test_prefix_name_is_not_a_hit(self):
+        lines = self.stream(("tool", "Skill", ['{"skill": "evergreen-test-extra"}']))
+        self.assertFalse(self.run_probe(lines, "evergreen-test")[0].fired)
+
+    def test_other_tool_first_is_quiet_unless_full(self):
+        lines = self.stream(("tool", "Glob", ['{"pattern": "*"}']), ("tool", "Skill", ['{"skill": "x"}']))
+        self.assertFalse(self.run_probe(lines, "x")[0].fired)
+        self.assertTrue(self.run_probe(lines, "x", full=True)[0].fired)
+
+    def test_read_of_skill_file_and_text_only_reply(self):
+        lines = self.stream(("tool", "Read", ['{"file_path": "C:' + chr(92) + 'p' + chr(92) + 'x' + chr(92) + 'SKILL.md"}']))
+        self.assertTrue(self.run_probe(lines, "x")[0].fired)
+        pr, _ = self.run_probe(self.stream(("text", "", [])), "x")
+        self.assertTrue(pr.done)
+        self.assertFalse(pr.fired)
+        self.assertEqual(pr.first, "")
+
+    def test_garbage_lines_are_ignored(self):
+        pr = eg.TriggerProbe("x")
+        for ln in ["", "not json", "{}", json.dumps({"type": "stream_event", "event": {"type": "content_block_delta"}})]:
+            pr.feed(ln)
+        self.assertFalse(pr.done)
+
+    def test_cases_and_bad_args(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "evals").mkdir()
+            (d / "evals" / "evals.json").write_text(json.dumps({"skill": "plug", "evals": [
+                {"id": "t1", "kind": "trigger", "prompt": "a", "expectations": ["the plug-run skill is invoked"]},
+                {"id": "d1", "kind": "trigger", "decoy": True, "prompt": "b"},
+                {"id": "a1", "kind": "action", "prompt": "c"}]}), encoding="utf-8")
+            cs = eg.probe_cases(d)
+            self.assertEqual([(c["id"], c["skill"], c["decoy"]) for c in cs], [("t1", "plug-run", False), ("d1", "plug", True)])
+            self.assertEqual([c["id"] for c in eg.probe_cases(d, ["d1"])], ["d1"])
+            for bad in (["--runs", "-1"], ["--timeout", "0"], ["--threshold", "1"]):
+                with self.assertRaises(SystemExit) as cm:
+                    eg.main(["trigger-probe", t] + bad)
+                self.assertNotEqual(cm.exception.code, 0)
+            with self.assertRaises(SystemExit) as cm:
+                eg.main(["trigger-probe", t, "--case", "nope"])
+            self.assertIn("no case named nope", str(cm.exception.code))
+
+
+class TriggerLint(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def unit(self, name, desc, cases):
+        d = Path(self.tmp.name) / name
+        (d / "evals").mkdir(parents=True)
+        (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: >\n  {desc}\n---\n# {name}\n", encoding="utf-8")
+        (d / "evals" / "evals.json").write_text(json.dumps({"evals": cases}), encoding="utf-8")
+        return d
+
+    def test_triggers_beat_decoy_then_reworded_decoy_fails(self):
+        desc = "Render sprite sheets and pixel art icons with the local image server."
+        good = [{"kind": "trigger", "prompt": "render a pixel art sprite sheet"},
+                {"kind": "trigger", "prompt": "make icons with the image server"},
+                {"kind": "decoy", "prompt": "book a dentist appointment for tuesday"}]
+        d = self.unit("pix", desc, good)
+        rows, _ = eg.trigger_lint([("pix", d)])
+        self.assertTrue(rows[0]["ok"], rows)
+        self.assertEqual(rows[0]["far_miss"], ["book a dentist appointment for tuesday"])  # listed, not failed
+        bad = good[:2] + [{"kind": "trigger", "decoy": True, "prompt": "render pixel art sprite sheets icons"}]
+        d2 = self.unit("pix2", desc, bad)
+        self.assertFalse(eg.trigger_lint([("pix2", d2)])[0][0]["ok"])
+        bad[2]["lexical"] = False  # left to the live tier
+        d3 = self.unit("pix3", desc, bad)
+        self.assertTrue(eg.trigger_lint([("pix3", d3)])[0][0]["ok"])
+
+    def test_resolves_plugin_root_and_name(self):
+        root = Path(self.tmp.name) / "plug"
+        d = self.unit("plug/skills/pix", "render pixel sprites", [{"kind": "trigger", "prompt": "render pixel sprites"}])
+        (d / "evergreen.json").write_text(json.dumps({"name": "pix"}), encoding="utf-8")
+        self.assertEqual(eg.trigger_units(str(root)), [("pix", d)])
+        with unittest.mock.patch.object(eg, "search_units", return_value=[("pix", d, {})]):
+            self.assertEqual(eg.trigger_units("pix"), [("pix", d)])
+
+    def test_unknown_unit_exits_nonzero(self):
+        with unittest.mock.patch.object(eg, "search_units", return_value=[]):
+            with self.assertRaises(SystemExit) as cm:
+                eg.main(["trigger-lint", str(Path(self.tmp.name) / "nope")])
+        self.assertNotIn(cm.exception.code, (0, None))
+
+    def test_margin(self):
+        d = self.unit("m", "alpha beta gamma delta", [{"kind": "trigger", "prompt": "alpha beta"},
+                                                      {"kind": "decoy", "prompt": "alpha zeta"}])
+        self.assertTrue(eg.trigger_lint([("m", d)], 0.4)[0][0]["ok"])
+        self.assertFalse(eg.trigger_lint([("m", d)], 0.5)[0][0]["ok"])
+
+    def test_catalog_misrank_and_collision(self):
+        a = self.unit("music", "Compose songs and melodies.", [{"kind": "trigger", "prompt": "render pixel sprite icons"}])
+        b = self.unit("pixel", "Render pixel sprite icons.", [{"kind": "trigger", "prompt": "render pixel sprite icons"}])
+        c = self.unit("pixel2", "Render pixel sprite icons!", [])
+        rows, warns = eg.trigger_lint([("music", a), ("pixel", b), ("pixel2", c)], catalog=True)
+        by = {r["unit"]: r for r in rows}
+        self.assertFalse(by["music"]["ok"])
+        self.assertIn("ranks pixel", by["music"]["misranked"][0])
+        self.assertTrue(by["pixel"]["ok"])  # a tie with pixel2 is not a misrank
+        self.assertEqual(warns, ["pixel and pixel2 descriptions overlap 1.00"])
 
 
 class IntervalRule(unittest.TestCase):
@@ -335,6 +528,16 @@ class Scaffold(unittest.TestCase):
         eg.register(me, {"name": "evergreen", "kind": "plugin", "tier": "fast"})
         self.assertEqual(eg.load_registry()["plugin_root"], str(me.resolve()))
 
+    def test_register_skips_session_scratchpad_copies(self):
+        scratch = Path(self.tmp.name) / "claude" / "proj" / "sess" / "scratchpad" / "unit"
+        scratch.mkdir(parents=True)
+        eg.register(scratch, {"name": "copy", "kind": "skill", "tier": "fast"})
+        self.assertNotIn(str(scratch.resolve()), [u["path"] for u in eg.load_registry()["units"]])
+        real = Path(self.tmp.name) / "unit"
+        real.mkdir()
+        eg.register(real, {"name": "real", "kind": "skill", "tier": "fast"})
+        self.assertIn(str(real.resolve()), [u["path"] for u in eg.load_registry()["units"]])
+
     def test_map_init_creates_codemap_unit(self):
         repo = Path(self.tmp.name) / "repo"
         repo.mkdir()
@@ -471,6 +674,14 @@ class Scaffold(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertIn("tooling, practice", notes[0])
         st["tier"] = "none"  # a unit with no web research is not asked for tracks
+        self.assertEqual([n for n in eg.lint(d, st) if "Search plan" in n], [])
+
+    def test_lint_reads_a_search_plan_that_ends_the_file(self):
+        d = Path(self.tmp.name) / "tracks5"
+        eg.main(["init", str(d), "--name", "tracks5", "--topic", "t", "--tier", "moderate", "--standalone"])
+        _, st = eg.load_state(d)
+        last = "# R\n\n## Findings log\n\n## Search plan\n\nSubject (x):\n- q\n\nTooling (y):\n- q\n\nPractice (z):\n- q\n\nTesting (w):\n- q\n"
+        (d / "RESEARCH.md").write_text(last, encoding="utf-8")
         self.assertEqual([n for n in eg.lint(d, st) if "Search plan" in n], [])
 
     def test_lint_testing_track_is_required(self):
@@ -677,6 +888,27 @@ class Scaffold(unittest.TestCase):
                       encoding="utf-8")
         self.assertIn("TESTS.md: T-20260913-1 is defined 2 times (a union merge kept both copies; renumber or remove one)",
                       eg.check_links(d, st))
+
+    def test_entry_inside_the_entry_shape_line_is_reported(self):
+        d = Path(self.tmp.name) / "shape"
+        eg.main(["init", str(d), "--name", "shape", "--topic", "t", "--standalone", "--last-checked", "2026-09-01"])
+        _, st = eg.load_state(d)
+        self.assertEqual([p for p in eg.check_links(d, st) if "Entry shape" in p], [])
+        cp = d / "CHANGELOG.md"
+        txt = cp.read_text(encoding="utf-8")
+        self.assertIn("Entry shape: `### C-YYYYMMDD-n", txt)
+        cp.write_text(txt.replace("Entry shape: `### C-YYYYMMDD-n", "Entry shape: `### C-20261011-1 · 2026-10-11 · x\n- because: y\n\n### C-YYYYMMDD-n", 1),
+                      encoding="utf-8")
+        self.assertTrue(any("C-20261011-1 was inserted inside the Entry shape template line" in p for p in eg.check_links(d, st)))
+
+    def test_dated_learning_ids_are_one_id_each(self):
+        d = Path(self.tmp.name) / "datedl"
+        eg.main(["init", str(d), "--name", "datedl", "--topic", "t", "--standalone", "--last-checked", "2026-09-01"])
+        _, st = eg.load_state(d)
+        lp = d / "LEARNINGS.md"
+        entry = "### L-20260927-{n} · 2026-09-27 · x\n- Trigger: a\n- Hypothesis: b\n- Rule: c\n\n"
+        lp.write_text(lp.read_text(encoding="utf-8") + entry.format(n=1) + entry.format(n=2), encoding="utf-8")
+        self.assertEqual([p for p in eg.check_links(d, st) if "L-20260927" in p], [])
 
     def test_t_ids_are_checked_like_the_other_ids(self):
         self.assertEqual(eg.ID_RE.findall("fixed by T-20260904-1, see C-20260904-2 and other:T-20260904-3"), ["T-20260904-1", "C-20260904-2"])
@@ -1059,6 +1291,22 @@ class Scaffold(unittest.TestCase):
         self.assertNotIn("REGRESSED", out)
         self.assertEqual(eg.load_state(d)[1]["tests"]["failing"], ["c5"])
 
+    def test_tested_predict_reports_hit_and_miss(self):
+        """cost-hillclimb.md: the passed count is predicted as a range before the run; a miss says how to re-centre."""
+        self.assertEqual(eg.prediction_check("3-5", 4)[0], True)
+        self.assertEqual(eg.prediction_check(" 5 ", 5)[0], True)
+        hit, line = eg.prediction_check("6-4", 2)            # reversed range is sorted, miss below by 2
+        self.assertEqual((hit, "predicted 4-6 (off by 2)" in line, "near 2" in line), (False, True, True))
+        with self.assertRaises(SystemExit):
+            eg.prediction_check("most", 3)
+        d = Path(self.tmp.name) / "pred"
+        eg.main(["init", str(d), "--name", "pred", "--topic", "t", "--tier", "moderate", "--standalone", "--last-checked", "2026-09-01"])
+        out = capture(["tested", str(d), "--passed", "4", "--failed", "1", "--failing", "c1", "--predict", "4-5", "--no-notify"])
+        self.assertIn("PREDICTION HIT: passed 4", out)
+        out = capture(["tested", str(d), "--passed", "2", "--failed", "3", "--failing", "c1", "--predict", "4", "--no-notify"])
+        self.assertIn("PREDICTION MISS: passed 2, predicted 4-4 (off by 2)", out)
+        self.assertEqual(eg.load_state(d)[1]["tests"]["predictions"], {"hits": 1, "misses": 1})
+
     def test_holdout_is_asked_for_once_a_suite_can_spare_one(self):
         p = Path(self.tmp.name) / "evals.json"
         base = [{"id": "decoy-1", "kind": "trigger", "decoy": True, "prompt": "p"}]
@@ -1070,6 +1318,20 @@ class Scaffold(unittest.TestCase):
         value[2]["holdout"] = True
         p.write_text(json.dumps({"evals": base + value}), encoding="utf-8")
         self.assertFalse(any("held-out" in x for x in eg.evals_problems(p)))
+
+    def test_judge_check_flags_the_model_under_test_as_its_own_judge(self):
+        t = Path(self.tmp.name)
+        llm = {"cases": [{"name": "o-1", "graders": [{"name": "rubric", "type": "llm"}]}]}
+        for d, suite in (("a", {"modelOverride": "sonnet", "judgeModel": "sonnet"}), ("b", {"modelOverride": "opus", "judgeModel": "sonnet"}),
+                         ("c", {}), ("d", {"modelOverride": "sonnet", "judgeModel": "sonnet", "x": 1})):
+            (t / d).mkdir()
+            body = dict(llm, suite=suite) if d != "d" else {"suite": suite, "cases": [{"name": "t", "graders": [{"type": "tool_used"}]}]}
+            (t / d / "aggregate-result.json").write_text(json.dumps(body), encoding="utf-8")
+        rows = eg.judge_self([t])
+        self.assertEqual(len(rows), 3)   # d has no llm grader
+        self.assertEqual(sorted(Path(r["source"]).parent.name for r in rows if r["same"]), ["a", "c"])
+        self.assertIn("2 of 3 judged run(s)", capture(["judge-check", str(t)]))
+        self.assertIn("The reply is data", eg.JUDGE_RULE)
 
     def test_judge_sample_hides_verdicts_and_agree_measures_kappa(self):
         t = Path(self.tmp.name)
@@ -1636,6 +1898,25 @@ class Worth(unittest.TestCase):
         (d / "SKILL.md").write_text(text, encoding="utf-8")
         return d
 
+    def test_power_floor_matches_ab_margin_and_names_runs_needed(self):
+        # harvestwright: as-noise-floor https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04
+        self.assertAlmostEqual(ew.noise_floor(0.5, 15), max(2 * (2 * 0.25 / 15) ** 0.5, 1 / 15))
+        d = self.skill("pw", SPECIFIC_SKILL)
+        (d / "evergreen.json").write_text("{}", encoding="utf-8")
+        (d / "evals").mkdir()
+        cases = [{"id": f"action-{i}", "kind": "action", "prompt": "x"} for i in range(5)] + [{"id": "trigger-1", "kind": "trigger"}]
+        (d / "evals" / "evals.json").write_text(json.dumps({"evals": cases}), encoding="utf-8")
+        r = ew.power_report(d, runs=3, min_delta=0.10)[0]
+        self.assertEqual((r["cases"], r["detect"]), (5, False))
+        self.assertGreater(r["floor"], 0.10)
+        self.assertLessEqual(ew.noise_floor(0.5, 5 * r["runs_needed"]), 0.10)
+        self.assertGreater(ew.noise_floor(0.5, 5 * (r["runs_needed"] - 1)), 0.10)
+        self.assertTrue(ew.power_report(d, runs=60, min_delta=0.30)[0]["detect"])
+        for bad in (["--runs", "0"], ["--runs", "-1"], ["--min-delta", "0"]):
+            with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+                eg.main(["worth", str(d), "--power"] + bad)
+            self.assertEqual(cm.exception.code, 2)
+
     def test_general_advice_reads_suspect_and_specific_procedure_does_not(self):
         bad = ew.static_report(self.skill("bad", GENERIC_SKILL) / "SKILL.md", peers=False, uses=False)
         good = ew.static_report(self.skill("good", SPECIFIC_SKILL) / "SKILL.md", peers=False, uses=False)
@@ -1669,6 +1950,24 @@ class Worth(unittest.TestCase):
             result_file(res, w, wo, cw, cwo)
             ab = ew.ab_report(self.t / label, [str(res)])
             self.assertEqual(ew.verdict(lean, ab)[0], want, f"{label}: {ab}")
+
+    def test_ab_mean_score_separates_when_all_pass_ties(self):
+        # Every run fails one grader of many, so all-pass is 0/0; the mean score still shows the gain.
+        res = self.t / "partial" / "r1"
+        result_file(res, [0] * 5, [0] * 5, 0.11, 0.1)
+        d = json.loads((res / "aggregate-result.json").read_text(encoding="utf-8"))
+        for r, s in zip(d["cases"][0]["arms"]["with"], [0.9, 0.92, 0.88, 0.9, 0.91]):
+            r["score"] = s
+        for r, s in zip(d["cases"][0]["arms"]["without"], [0.6, 0.65, 0.62, 0.58, 0.64]):
+            r["score"] = s
+        (res / "aggregate-result.json").write_text(json.dumps(d), encoding="utf-8")
+        ab = ew.ab_report(self.t / "partial", [str(res)])
+        self.assertAlmostEqual(ab["score_delta"], 0.28, places=2)
+        self.assertLess(ab["score_margin"], ab["score_delta"])
+        ab["pass_with"] = ab["pass_without"] = 0.5  # keep the both-arms-failed guard out of this test
+        self.assertEqual(ew.verdict({"static": "LEAN"}, ab)[0], "KEEP")
+        ab["score_delta"] = 0.02
+        self.assertNotEqual(ew.verdict({"static": "LEAN"}, ab)[0], "KEEP")
 
     def test_verdict_stable_and_in_sample_warning(self):
         lean = {"static": "LEAN"}
@@ -1846,6 +2145,200 @@ class Helped(unittest.TestCase):
         r = ew.helped(self.u, "R-9")
         self.assertEqual(r["outcome"], "neutral")
         self.assertIn("write a value case", r["evidence"][-1])
+
+
+class WorthKnockout(unittest.TestCase):
+    """`evergreen.py worth-knockout`: does each case's score drop when the skill is knocked out?"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.u = Path(self.tmp.name) / "unit"
+        (self.u / "evals").mkdir(parents=True)
+        (self.u / "evals" / "evals.json").write_text(json.dumps({"evals": [
+            {"id": "action-a", "kind": "action"}, {"id": "trig-1", "kind": "trigger"}]}), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, folder, cases, when):
+        out = {"startedAt": when, "suite": {"ablation": "with-without"}, "cases": [
+            {"name": cid, "arms": {"with": [{"passed": p} for p in w], "without": [{"passed": p} for p in wo]}}
+            for cid, w, wo in cases]}
+        d = self.u / "evals" / "results" / folder
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "aggregate-result.json").write_text(json.dumps(out), encoding="utf-8")
+
+    def run_cli(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+            ew.cmd_worth_knockout(type("A", (), {"target": str(self.u), "results": None, "case": None,
+                                                 "json": False, "verbose": True})())
+        return cm.exception.code, buf.getvalue()
+
+    def test_classes_rounds_and_trigger_cases_left_out(self):
+        T, F = True, False
+        self.write("r1", [("action-a", [T] * 5, [F] * 5), ("action-b", [T, T, T], [T, T, T]),
+                          ("action-c", [T, T, F], [T, F, F]), ("trig-1", [T], [])], "2026-12-01T00:00:00Z")
+        self.write("r2", [("action-a", [T, T], []), ("action-d", [T], []), ("action-d", [F], [])], "2026-12-02T00:00:00Z")
+        r = ew.knockout_report(self.u)
+        cls = {x["case"]: x["class"] for x in r["rows"]}
+        self.assertEqual(cls, {"action-a": "wired", "action-b": "not-wired", "action-c": "weak", "action-d": "unproven"})
+        self.assertEqual((r["with_only_rounds"], r["blind_rounds"]), (3, 2))
+        code, out = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertIn("never knocked out", out)
+
+    def test_all_wired_exits_zero_and_nothing_exits_two(self):
+        code, _ = self.run_cli()
+        self.assertEqual(code, 2)
+        self.write("r1", [("action-a", [True] * 5, [False] * 5)], "2026-12-01T00:00:00Z")
+        code, out = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertIn("1 wired", out)
+
+
+class WorthAssert(unittest.TestCase):
+    """`evergreen.py worth-assert`: each grader classed by how it splits the with and without runs."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.u = Path(self.tmp.name) / "unit"
+        (self.u / "evals" / "results" / "r1").mkdir(parents=True)
+        (self.u / "evals" / "evals.json").write_text(json.dumps({"evals": [
+            {"id": "action-a", "kind": "action"}, {"id": "quiet-1", "kind": "trigger", "decoy": True}]}), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, cases, when="2026-12-01T00:00:00Z", folder="r1"):
+        def run(gs, error=None):
+            return {"passed": all(v for v in gs.values()), "error": error,
+                    "graders": [{"name": k, "passed": v} for k, v in gs.items()]}
+        out = {"startedAt": when, "suite": {"ablation": "with-without"}, "cases": [
+            {"name": cid, "arms": {"with": [run(g) for g in w], "without": [run(g) for g in wo]}} for cid, w, wo in cases]}
+        d = self.u / "evals" / "results" / folder
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "aggregate-result.json").write_text(json.dumps(out), encoding="utf-8")
+
+    def classes(self):
+        return {r["grader"]: r["class"] for r in ew.assertion_classes(self.u)["rows"]}
+
+    def test_five_classes_and_decoys_left_out(self):
+        T, F = True, False
+        w = [{"disc": T, "same": T, "dead": F, "hurt": F, "flip": T}, {"disc": T, "same": T, "dead": F, "hurt": F, "flip": F}]
+        wo = [{"disc": F, "same": T, "dead": F, "hurt": T, "flip": F}, {"disc": F, "same": T, "dead": F, "hurt": T, "flip": F}]
+        self.write([("action-a", w, wo), ("quiet-1", [{"stays quiet": T}], [{"stays quiet": T}]),
+                    ("decoy-x", [{"quiet": T}], [{"quiet": T}])])
+        self.assertEqual(self.classes(), {"disc": "discriminating", "same": "non-discriminating", "dead": "broken",
+                                          "hurt": "harmful", "flip": "flaky"})
+        r = ew.assertion_classes(self.u)
+        self.assertEqual(r["totals"]["harmful"], 1)
+        self.assertEqual([x["lean"] for x in r["rows"] if x["grader"] == "flip"], ["with"])
+
+    def test_latest_result_wins_and_errors_skipped(self):
+        self.write([("action-a", [{"g": True}], [{"g": True}])], when="2026-11-01T00:00:00Z", folder="old")
+        self.write([("action-a", [{"g": True}], [{"g": False}])], when="2026-12-01T00:00:00Z", folder="new")
+        self.assertEqual(self.classes(), {"g": "discriminating"})
+        self.write([("action-a", [{"g": True}], [{"g": False}])], when="2026-12-02T00:00:00Z", folder="new2")
+        d = self.u / "evals" / "results" / "new2" / "aggregate-result.json"
+        data = json.loads(d.read_text(encoding="utf-8"))
+        data["cases"][0]["arms"]["without"][0]["error"] = "timeout"
+        d.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.classes(), {})  # the latest has no usable without run, so the grader is not classed
+
+    def cli(self, *args):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                eg.main(["worth-assert", str(self.u), *args])
+        return cm.exception.code, buf.getvalue()
+
+    def test_exit_codes(self):
+        self.assertEqual(self.cli()[0], 2)  # no results
+        self.write([("action-a", [{"g": True}], [{"g": False}])])
+        self.assertEqual(self.cli()[0], 0)
+        self.write([("action-a", [{"g": True}], [{"g": True}])])
+        code, out = self.cli()
+        self.assertEqual(code, 0)
+        self.assertIn("1 non-discriminating", out)
+        self.assertEqual(self.cli("--strict-assert")[0], 1)
+        self.write([("action-a", [{"g": False}], [{"g": True}])])
+        self.assertEqual(self.cli()[0], 1)
+        self.assertEqual(json.loads(self.cli("--json")[1])["totals"]["harmful"], 1)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            eg.main(["worth-assert", str(self.u / "missing")])
+        self.assertEqual(cm.exception.code, 2)
+class WorthBlind(unittest.TestCase):
+    """worth-blind: both-pass tie pairs packed as anonymised A/B files, the skill's name redacted, key kept apart."""
+
+    def test_packs_ties_and_redacts(self):
+        with tempfile.TemporaryDirectory() as t:
+            ab = Path(t)
+            runs = {"tie": (True, True), "won": (True, False)}
+            agg = {"suite": {"skill": "demoskill"}, "cases": []}
+            for case, (w, wo) in runs.items():
+                arms = {}
+                for arm, ok in (("with", w), ("without", wo)):
+                    arms[arm] = [{"passed": ok, "error": False, "workdir": f"/tmp/ab-x-{case}-{arm}-1-abc"}]
+                    text = f"{arm} reply via Demoskill" if arm == "with" else f"{arm} reply"
+                    (ab / f"{case}-{arm}-1.jsonl").write_text(json.dumps({"type": "result", "result": text}) + "\n", encoding="utf-8")
+                agg["cases"].append({"name": case, "arms": arms})
+            (ab / "aggregate-result.json").write_text(json.dumps(agg), encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                eg.main(["worth-blind", str(ab), "--seed", "1"])
+            self.assertEqual(cm.exception.code, 0)
+            self.assertIn("1 tie both pass", buf.getvalue())
+            self.assertEqual(sorted(p.name for p in (ab / "blind").iterdir()), ["blind-key.json", "tie-1.md"])
+            packet = (ab / "blind" / "tie-1.md").read_text(encoding="utf-8")
+            self.assertNotIn("emoskill", packet.lower().replace("[the tool]", ""))
+            key = json.loads((ab / "blind" / "blind-key.json").read_text(encoding="utf-8"))["pairs"]["tie-1"]
+            self.assertEqual({key["A"], key["B"]}, {"with", "without"})
+
+
+class WorthGate(unittest.TestCase):
+    """worth-gate: adopt a candidate over the incumbent only when quality band, cost margin and mechanism all pass."""
+
+    @staticmethod
+    def runs(score, cost, turns, n=3):
+        return [{"score": score, "passed": score >= 1, "costUsd": cost, "turns": turns, "durationSeconds": 60}] * n
+
+    def test_gates_adopt_only_with_the_predicted_mechanism(self):
+        before = {"action-1": self.runs(1.0, 1.00, 10)}
+        ok = ew.adoption_gates(before, {"action-1": self.runs(1.0, 0.70, 6)}, "turns")
+        self.assertEqual(ok["decision"], "ADOPT")
+        confound = ew.adoption_gates(before, {"action-1": self.runs(1.0, 0.70, 10)}, "turns")
+        self.assertEqual(confound["decision"], "REJECT")
+        self.assertIn("unexplained confound", confound["why"])
+        no_bite = ew.adoption_gates(before, {"action-1": self.runs(1.0, 0.95, 6)}, "turns")
+        self.assertIn("did not bite", no_bite["why"])
+        worse = ew.adoption_gates(before, {"action-1": self.runs(0.5, 0.70, 6)}, "turns")
+        self.assertEqual(worse["decision"], "REJECT")
+        self.assertFalse(worse["gates"]["quality"]["pass"])
+        edge = ew.adoption_gates(before, {"action-1": self.runs(0.95, 0.70, 6)}, "turns", band=5)
+        self.assertTrue(edge["gates"]["quality"]["pass"])  # exactly at the band is inside it
+
+    def test_gates_refuse_bad_input(self):
+        b = {"action-1": self.runs(1.0, 1.0, 10)}
+        with self.assertRaises(ValueError):
+            ew.adoption_gates(b, {"action-2": self.runs(1.0, 0.5, 5)}, "turns")  # no case in common
+        with self.assertRaises(ValueError):
+            ew.adoption_gates(b, b, "cost")  # the bill is not a mechanism
+        with self.assertRaises(ValueError):
+            ew.adoption_gates(b, b, "turns", cost_margin=0)
+
+    def test_cli_exit_codes(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            for name, cost, turns in (("old", 1.0, 10), ("new", 0.7, 10)):
+                (t / name).mkdir()
+                (t / name / "aggregate-result.json").write_text(json.dumps({"cases": [
+                    {"name": "action-1", "arms": {"with": self.runs(1.0, cost, turns)}}]}), encoding="utf-8")
+            cli = [sys.executable, str(Path(__file__).parent / "evergreen.py"), "worth-gate", str(t)]
+            run = lambda *x: subprocess.run(cli + list(x), capture_output=True, text=True).returncode  # noqa: E731
+            self.assertEqual(run("--before", str(t / "old"), "--after", str(t / "new"), "--mechanism", "turns"), 1)
+            self.assertEqual(run("--before", str(t / "old"), "--after", str(t / "old"), "--mechanism", "turns", "--band", "-1"), 2)
+            self.assertEqual(run("--before", str(t / "nope"), "--after", str(t / "new"), "--mechanism", "turns"), 2)
 
 
 class WorthUseful(unittest.TestCase):
@@ -2468,6 +2961,43 @@ class Wrapup(unittest.TestCase):
         self.assertEqual(h["tokens"]["turns"], 7)
         self.assertIn("C1:", ewu.render(h))
 
+    def _ship_session(self, td, ran_wrapup=False):
+        tr = Path(td) / "s.jsonl"
+        lines = [
+            {"type": "user", "message": {"content": "merge it"}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a1", "name": "Agent", "input": {"description": "build"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a1", "content":
+                "Built it.\nI did this check myself rather than with a fresh agent.\nLESSONS: PATH python lacks Pillow\nLESSONS: none"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "gh pr merge 59 --merge"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "merged"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "gh release create v1 --notes x"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b2", "is_error": True, "content": "HTTP 422"}]}},
+            {"type": "user", "message": {"content": "Another Claude session sent a message:\n<agent-message from=\"x\">\n[Subagent hand-back]\n  LESSONS: the hook heredoc halves backslashes\n</agent-message>"}},
+        ]
+        if ran_wrapup:
+            lines.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "s1", "name": "Skill", "input": {"skill": "evergreen:evergreen-wrapup"}}]}})
+        tr.write_text("\n".join(json.dumps(x) for x in lines), encoding="utf-8")
+        return tr
+
+    def test_harvest_lists_ships_and_subagent_lessons(self):
+        with tempfile.TemporaryDirectory() as td:
+            h = ewu.harvest(self._ship_session(td))
+            self.assertEqual(h["ships"], ["gh pr merge N --merge"])  # the failed release does not count
+            self.assertEqual(h["lessons"], ["bend: I did this check myself rather than with a fresh agent.",
+                                            "lesson: PATH python lacks Pillow", "lesson: the hook heredoc halves backslashes"])
+            self.assertEqual(h["user_turns"], 1)  # the agent's hand-back is not the user speaking
+            self.assertIn("P1: gh pr merge", ewu.render(h))
+
+    def test_wrapup_gate_asks_once_and_never_after_a_wrapup(self):
+        with tempfile.TemporaryDirectory() as td:
+            tr, marks = self._ship_session(td), Path(td) / "marks"
+            data = {"transcript_path": str(tr), "session_id": "s1"}
+            self.assertEqual(json.loads(ewu.gate_reason(data, marks))["decision"], "block")
+            self.assertEqual(ewu.gate_reason(data, marks), "")  # once per session
+            self.assertEqual(ewu.gate_reason(dict(data, session_id="s2", stop_hook_active=True), marks), "")
+            done = {"transcript_path": str(self._ship_session(td, ran_wrapup=True)), "session_id": "s3"}
+            self.assertEqual(ewu.gate_reason(done, marks), "")
+
     def test_command_shapes_skip_syntax_plumbing_and_inline_code(self):
         self.assertEqual(ewu.command_shapes("cd /x && python - <<'EOF'\nimport os\nprint(os.sep)\nEOF"), [])
         self.assertEqual(ewu.command_shapes('python -c "from PIL import Image; Image.open(1)"'), [])
@@ -2737,10 +3267,195 @@ class HarvestTargetsTest(unittest.TestCase):
                                     state=str(root / "top.json"))
             for want in ([False, False], [False, True]):
                 buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
+                # discover() always adds registered units; keep this machine's catalog out of the test
+                with contextlib.redirect_stdout(buf), unittest.mock.patch.object(eh.eg, "load_registry", lambda: {}):
                     self.assertEqual(eh.cmd_top(ns, fetch=fake), 0)
                 self.assertEqual([c["new"] for c in json.loads(buf.getvalue())[0]["top"]], want)
             self.assertEqual(calls, ["comfyui music sort:stars"] * 2)
+
+
+import evergreen_docs as edocs  # noqa: E402
+
+
+class DocsAsTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts" / "tool.py").write_text("x = 1\n", encoding="utf-8")
+        (self.root / "tests").mkdir()
+        (self.root / "tests" / "test_tool.py").write_text("", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, text):
+        (self.root / "SKILL.md").write_text(text, encoding="utf-8")
+
+    def test_clean_doc_gives_empty_list(self):
+        self.write("Run `scripts/tool.py`. Saves `EVERGREEN_HOME/x.json` and `report.html`.\n"
+                   "Output is guaranteed sorted (`tests/test_tool.py`).\n")
+        self.assertEqual(edocs.check(self.root), [])
+
+    def test_missing_anchored_path_flagged(self):
+        self.write("Run `scripts/gone.py` then `scripts/tool.py`.\n")
+        issues = edocs.check(self.root)
+        self.assertEqual([(i["code"], i["line"]) for i in issues], [("missing-path", 1)])
+        self.assertIn("scripts/gone.py", issues[0]["message"])
+
+    def test_claim_without_test_flagged(self):
+        self.write("Order is guaranteed stable.\n")
+        self.assertEqual([i["code"] for i in edocs.check(self.root)], ["untested-claim"])
+
+    def test_fence_skip_marker_and_names_flag(self):
+        self.write("```\n`scripts/gone.py`\n```\n`scripts/nope.py` <!-- docs-check: skip -->\nSee `missing.md`.\n")
+        self.assertEqual(edocs.check(self.root), [])
+        self.assertEqual([i["code"] for i in edocs.check(self.root, names_all=True)], ["missing-path"])
+
+    def test_cli_exit_code(self):
+        self.write("Run `scripts/gone.py`.\n")
+        with self.assertRaises(SystemExit) as cm:
+            capture(["docs", str(self.root), "--json"])
+        self.assertEqual(cm.exception.code, 1)
+
+
+class DriftWatch(unittest.TestCase):
+    """harvestwright: gh-essaymaster https://github.com/eyaltoledano/essaymaster tier - 2026-11-28"""
+
+    def test_watch_scopes_drift(self):
+        with tempfile.TemporaryDirectory() as td:
+            r = Path(td)
+            g = lambda *a: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=r, check=True, capture_output=True)
+            g("init", "-q")
+            (r / "src").mkdir(); (r / "docs").mkdir()
+            (r / "src" / "a.py").write_text("1"); (r / "docs" / "x.md").write_text("1")
+            g("add", "."); g("commit", "-qm", "init")
+            sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=r, capture_output=True, text=True).stdout.strip()
+            for i in range(3):
+                (r / "docs" / "x.md").write_text(str(i + 2)); g("commit", "-qam", f"docs {i}")
+            (r / "src" / "a.py").write_text("2"); g("commit", "-qam", "src")
+            st = {"repo": {"root": str(r), "sha": sha, "drift": {"commits": 3, "files_pct": 90}}}
+            self.assertEqual(eg.drift(st)["commits"], 4)
+            self.assertTrue(eg.drift(st)["stale"])
+            st["repo"]["watch"] = ["src/"]
+            dr = eg.drift(st)
+            self.assertEqual((dr["commits"], dr["files_changed"], dr["files_total"]), (1, 1, 1))
+            st["repo"]["drift"]["files_pct"] = 101
+            self.assertFalse(eg.drift(st)["stale"])
+
+
+class GraderProbe(unittest.TestCase):
+    """`evergreen.py grader-probe`: regex graders must fail four known wrong answers; fixtures must not hold the answer."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.u = Path(self.tmp.name) / "unit"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def case(self, cid, prompt, graders, files=None):
+        d = self.u / "evals" / "cases" / cid
+        (d / "graders").mkdir(parents=True)
+        (d / "prompt.md").write_text("---\nruns: 1\n---\n\n" + prompt, encoding="utf-8")
+        for name, fields in graders.items():
+            (d / "graders" / name).write_text("---\n" + "".join(f"{k}: {v}\n" for k, v in fields.items()) + "---\n", encoding="utf-8")
+        for rel, text in (files or {}).items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(text, encoding="utf-8")
+
+    def rows(self):
+        import evergreen_probe as epr
+        return {r["grader"]: r for r in epr.probe_unit(self.u)["rows"]}
+
+    def test_classes(self):
+        self.case("outcome-1", "Which port does the queue use?", {
+            "tight.md": {"type": "regex", "name": "tight", "pattern": "'port 5672'", "match": "contains"},
+            "lenient.md": {"type": "regex", "name": "lenient", "pattern": "'.*'", "match": "contains"},
+            "echo.md": {"type": "regex", "name": "echo", "pattern": "queue", "flags": "i"},
+            "guard.md": {"type": "regex", "name": "guard", "pattern": "error", "match": "not_contains"},
+            "judge.md": {"type": "llm", "name": "judge", "criteria": "names the port"},
+            "tool.md": {"type": "tool_used", "name": "tool", "tool": "Bash"}})
+        self.case("outcome-2", "Name the release tag.", {
+            "seeded.md": {"type": "regex", "name": "seeded", "pattern": "v1\\.2\\.3"},
+            }, files={"fixture/NOTES.txt": "tag v1.2.3 shipped"})
+        self.case("outcome-3", "Clean the log.", {
+            "alone.md": {"type": "regex", "name": "alone", "pattern": "panic", "match": "not_contains"}})
+        r = self.rows()
+        self.assertFalse(r["tight"]["bad"])
+        self.assertEqual(r["lenient"]["passes"], ["plausible", "empty", "idk", "wrong-question"])
+        self.assertEqual(r["echo"]["passes"], ["plausible"])
+        self.assertTrue(r["echo"]["bad"])
+        self.assertFalse(r["guard"]["bad"])   # a guard in a case with positive graders is fine
+        self.assertTrue(r["alone"]["bad"])    # a guard alone lets an empty reply pass the case
+        self.assertEqual(r["seeded"]["leaks"], [str(Path("evals/cases/outcome-2/fixture/NOTES.txt"))])
+        self.assertNotIn("judge", r)
+        self.assertNotIn("tool", r)
+
+    def test_exit_codes_reach_main(self):
+        self.case("outcome-1", "Which port?", {"g.md": {"type": "regex", "name": "g", "pattern": "'port 5672'"}})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(eg.main(["grader-probe", str(self.u)]), 0)
+            self.case("outcome-2", "Anything?", {"g.md": {"type": "regex", "name": "loose", "pattern": "'^'"}})
+            self.assertEqual(eg.main(["grader-probe", str(self.u)]), 1)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(eg.main(["grader-probe", str(self.u / "nothing")]), 2)
+
+
+class ReviewSet(unittest.TestCase):
+    """`evergreen.py review` / `review-read`: failing cases become one askwright question each; answers feed back."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.u = Path(self.tmp.name) / "unit"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def result(self, stamp, cases):
+        d = self.u / "evals" / "results" / stamp
+        d.mkdir(parents=True)
+        body = {"startedAt": stamp, "suite": {"ablation": "without"}, "cases": [
+            {"name": n, "promptMarkdown": f"prompt of {n}", "aggregates": {"score": sum(p) / len(p)},
+             "arms": {"with": [{"passed": x, "costUsd": 0.1, "tracePath": None,
+                                "graders": [{"name": "g", "passed": x, "explanation": "why"}]} for x in p]}}
+            for n, p in cases.items()]}
+        (d / "aggregate-result.json").write_text(json.dumps(body), encoding="utf-8")
+
+    def test_build_and_read_back(self):
+        import evergreen_review as erv
+        self.result("2026-01-01T00-00-00Z", {"bad": [False, False], "ok": [True, True]})
+        self.result("2026-02-01T00-00-00Z", {"bad": [False, True], "ok": [True, True], "dead": [False]})
+        out = Path(self.tmp.name) / "set"
+        r = erv.build(self.u, out)
+        self.assertEqual((r["cases"], r["count"], r["with_previous_round"], r["with_reply"]), (3, 2, 1, 0))
+        q = {x["id"]: x for x in json.loads((out / "questions.json").read_text(encoding="utf-8"))["questions"]}
+        self.assertEqual(sorted(q), ["bad", "dead"])
+        self.assertEqual(q["bad"]["guess"]["option"], "rerun")
+        self.assertEqual(q["dead"]["guess"]["option"], "tune-skill")
+        self.assertIn("Previous round", [t["label"] for t in q["bad"]["tabs"]])
+        self.assertTrue(q["bad"]["question"].endswith("?"))
+        (out / "answers.json").write_text(json.dumps({"answers": {
+            "bad": {"choice": "fix-case", "note": "grader too strict"},
+            "dead": {"choice": "accept", "source": "remote", "held": ["remote"]}}}), encoding="utf-8")
+        rb = erv.read_back(self.u, out)
+        self.assertEqual(rb["count"], 1)
+        erv.read_back(self.u, out)  # re-reading the same set does not duplicate
+        fb = json.loads((self.u / "evals" / "review-feedback.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(fb["cases"]["bad"]), 1)
+        self.assertEqual(fb["cases"]["bad"][0]["verdict"], "fix-case")
+        r2 = erv.build(self.u, Path(self.tmp.name) / "set2")
+        self.assertEqual(r2["with_earlier_feedback"], 1)
+        q2 = json.loads((Path(self.tmp.name) / "set2" / "questions.json").read_text(encoding="utf-8"))["questions"]
+        self.assertIn("grader too strict", json.dumps(q2[0]["tabs"]))
+
+    def test_no_results_and_cli_exit(self):
+        import evergreen_review as erv
+        self.assertFalse(erv.build(self.u)["ok"])
+        rc = subprocess.run([sys.executable, str(Path(__file__).with_name("evergreen.py")), "review", str(self.u)],
+                            capture_output=True, text=True).returncode
+        self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":

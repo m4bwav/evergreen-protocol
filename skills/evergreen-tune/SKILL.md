@@ -2,6 +2,8 @@
 name: evergreen-tune
 description: "Fix a skill that failed a test or in use: did not trigger, described an action without doing it, used a forbidden route, or gave the wrong result. Reproduces in a fresh context, classifies, writes the learning, researches if stale, makes the smallest edit, re-runs the suite. Use on 'X didn't do Y', 'the skill never delegated', 'the skill didn't trigger', 'fix this skill', 'tune X', 'why did X fail', 'X keeps doing it wrong', or when evergreen-test reports a failure. Not for application bugs."
 ---
+<!-- harvestwright: as-stall-buckets https://github.com/anthropics/skills/tree/6e83444/skills/claude-api/shared/evals/eval-hillclimb.md tier A 2026-12-04 (stall) -->
+<!-- harvestwright: as-predict-intervals https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04 (predict before re-run) -->
 
 # Evergreen tune
 
@@ -15,7 +17,7 @@ Read `<plugin root>/evergreen.json`. If `contradiction` is set or today is on or
 
 ## Step 1: get the failure on record
 
-Two entry points:
+Two entry points (first read `evals/review-feedback.json` when it exists: the newest verdict per case is the person's call; `fix-case` means class `harness`, `rerun` means reproduce before any edit, `accept` means take the case off `failing` with the note as reason):
 
 - From `evergreen-test`: the case ids and evidence are in hand; `evergreen.json.tests.failing` already lists them.
 - From use: the user says the skill did not do something, or the use log shows it. Find what actually happened before deciding anything: `EG uses --skill <name>` lists recent invocations (Claude Code; the PostToolUse hook writes them) with their `transcript_path`; read that transcript for the tool calls after the Skill invocation. In Cowork there is no use log; rely on the user's account and on what is on disk. Then write the case into `evals/evals.json` if none covers it (prompt as the user phrased it, kind, evidence), and record it:
@@ -28,7 +30,7 @@ It adds the case to `tests.failing`, prints the next `T-` id, and gives the rese
 
 ## Step 2: reproduce and classify
 
-Run the case through the `evergreen-tester` agent (or the harness in TESTING.md §6) three times in fresh contexts, with the evidence the case names. Compare against the baseline in the case. Then classify by what the evidence shows, not by what the reply says:
+Run the case through the `evergreen-tester` agent (or the harness in TESTING.md §6) three times in fresh contexts, with the evidence the case names. Compare against the baseline in the case. Before a content edit on a value case, `EG worth-knockout <unit> --case <id>` (free): an `unproven` case needs one without-arm run first (`worth --ab --arm without --append`), and a `not-wired` case cannot see the edit, so fix the case, not the skill. Then classify by what the evidence shows, not by what the reply says:
 
 - `undertrigger`: the skill was not invoked on a trigger prompt.
 - `overtrigger`: a decoy invoked it.
@@ -57,15 +59,17 @@ A failure that does not reproduce in three runs is `flaky`: record the traces in
 - `environment`: a precondition check at the top of the skill (what to verify, what to tell the user when it fails) plus the profile learning from Step 3.
 - `harness`: fix the case, not the skill.
 
-Edit in place, delta only. Never change the case being fixed in the same commit as the skill edit (only the `harness` class edits a case, and then not the skill). One class, one edit, then re-run; do not stack fixes before measuring. Before the re-run, write one line in the learning: what result would prove this edit wrong. Never open a case marked `"holdout": true` (prompt, graders or fixture) before the edit is made: an edit chosen while reading every case can fit those cases and nothing else.
+Edit in place, delta only. Never change the case being fixed in the same commit as the skill edit (only the `harness` class edits a case, and then not the skill). One class, one edit, then re-run; do not stack fixes before measuring. Before the re-run, write one line in the learning: the suite's expected passed count, the range you are 80% sure it lands in (`--predict LO-HI` below), and what result would prove this edit wrong. Never open a case marked `"holdout": true` (prompt, graders or fixture) before the edit is made: an edit chosen while reading every case can fit those cases and nothing else.
 
 ## Step 6: re-run and record
 
 The failing case three times, then the whole suite (`evergreen-test` Step 3), held-out cases included. Record it through the gate, naming the case the edit set out to fix:
 
 ```
-EG tested <unit> --passed N --failed M [--failing ids] --target <case-id> --harness <name> --note "<class: what changed>"
+EG tested <unit> --passed N --failed M [--failing ids] --target <case-id> --predict LO-HI --harness <name> --note "<class: what changed>"
 ```
+
+`PREDICTION MISS` says how far off the range was: write in the `T-` entry which assumption broke, and centre the next iteration's range on the result, wider by the miss. A falsifier that fired ends that line of edits.
 
 The gate compares the new failing list with the previous run's and with the holdout ids in evals/evals.json. `REGRESSED: <ids>` (holdout cases tagged `(holdout)`) means the edit broke a case that passed, or fit the cases you read; `TARGET STILL FAILING` means the edit tied and fixed nothing. Either one exits 3 and leaves the state alone: undo the edit and try a more general one. `ACCEPT: fixed <ids>` records the run (the previous list kept as `tests.prev_failing`). Without `--target`, `tested` records the run with no gate.
 
@@ -73,7 +77,7 @@ Write the `T-` entry in TESTS.md with `led to: L-..., C-..., R-...`; log the `C-
 
 After a clean run, `EG worth <skill> --against HEAD` (TESTING.md §8): a fix that passes by adding mostly general text is worth a second, shorter try. A baseline that keeps winning is the `evergreen-worth` CUT case: recommend retiring, do not keep tuning.
 
-Still failing: next iteration from Step 2 with the new evidence. After the third, stop and put the call (retire, delegate or keep tuning) on an askwright page when askwright is installed, else ask in the report.
+Still failing: next iteration from Step 2 with the new evidence. When two runs in a row fixed nothing, or a case has failed in two runs, stop editing content and run `EG stall <unit>`: it reads TESTS.md and buckets every remaining failure as artifact gap, grader, infra, structural (the same case keeps failing) or variance, with what each needs. Only artifact gaps get another content edit. A grader fix means re-grading the earlier runs from stored outputs; if that changes which version is best, start again from the baseline. Many small independent artifact gaps may go in one breadth edit. A failure no bucket fits suggests the skill is not the bottleneck: say so. After the third, stop and put the call (retire, delegate or keep tuning) on an askwright page when askwright is installed, else ask in the report.
 
 End every `C-` entry with `verified: <suite run, T- id or evidence>` or `verified: none`.
 

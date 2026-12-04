@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+# harvestwright: as-non-discriminating https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/analyzer.md tier A 2026-12-04
+# harvestwright: as-adoption-gates https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04
+# harvestwright: as-noise-floor https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (worth --power)
+# harvestwright: as-mechanism-wired https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (worth-knockout)
+# harvestwright: as-blind-comparator https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/comparator.md tier A 2026-12-04 (worth-blind)
 """evergreen_worth.py - is a skill worth its tokens? The `worth` and `worth-hook` commands of evergreen.py.
 
 Two kinds of evidence, cheapest first (protocol/TESTING.md section 8):
@@ -857,6 +862,7 @@ def ab_report(unit: Path, results: list[str] | None = None, skill: str | None = 
     if not latest:
         return None
     rows, n_with, n_wo, p_with, p_wo = [], 0, 0, 0, 0
+    scores: dict[str, list[float]] = {"with": [], "without": []}  # per-run grader score, partial credit included
     cost = {"with": 0.0, "without": 0.0}
     turns = {"with": 0.0, "without": 0.0}
     secs = {"with": 0.0, "without": 0.0}
@@ -868,6 +874,7 @@ def ab_report(unit: Path, results: list[str] | None = None, skill: str | None = 
         n_with += len(pw); n_wo += len(po); p_with += sum(pw); p_wo += sum(po)
         for arm in ("with", "without"):
             runs = [r for r in c["arms"][arm] if not r.get("error")]
+            scores[arm] += [float(r["score"]) if r.get("score") is not None else float(bool(r.get("passed"))) for r in runs]
             cost[arm] += sum(float(r.get("costUsd") or 0) for r in runs) / len(runs)
             turns[arm] += sum(float(r.get("turns") or 0) for r in runs) / len(runs)
             secs[arm] += sum(float(r.get("durationSeconds") or 0) for r in runs) / len(runs)
@@ -879,9 +886,74 @@ def ab_report(unit: Path, results: list[str] | None = None, skill: str | None = 
     se = math.sqrt(a * (1 - a) / n_with + b * (1 - b) / n_wo)
     margin = max(2 * se, 1.0 / min(n_with, n_wo))  # about a 95% two-sided test, floored at one run's worth
     ratio = lambda k: round(k["with"] / k["without"], 2) if k["without"] else None  # noqa: E731
+    # Mean grader score: a case with many graders separates arms that all-pass cannot (one missed grader fails a run).
+    sw, so = scores["with"], scores["without"]
+    mw, mo = sum(sw) / len(sw), sum(so) / len(so)
+    var = lambda xs, m: sum((x - m) ** 2 for x in xs) / (len(xs) - 1) if len(xs) > 1 else 0.25  # noqa: E731
+    s_margin = 1.0 if min(len(sw), len(so)) < 2 else max(2 * math.sqrt(var(sw, mw) / len(sw) + var(so, mo) / len(so)), 0.05)
     return {"cases": rows, "runs_with": n_with, "runs_without": n_wo, "pass_with": round(a, 2), "pass_without": round(b, 2),
-            "delta": round(a - b, 2), "margin": round(margin, 2), "cost_ratio": ratio(cost), "turns_ratio": ratio(turns),
+            "delta": round(a - b, 2), "margin": round(margin, 2), "score_with": round(mw, 2), "score_without": round(mo, 2),
+            "score_delta": round(mw - mo, 2), "score_margin": round(s_margin, 2), "cost_ratio": ratio(cost), "turns_ratio": ratio(turns),
             "time_ratio": ratio(secs), "cost_with_usd": round(cost["with"], 4), "cost_without_usd": round(cost["without"], 4)}
+
+
+def noise_floor(p: float, n_runs: int) -> float:
+    """The margin ab_report would print for two arms of n_runs each at pass rate p (same formula, so they agree)."""
+    if n_runs <= 0:
+        return 1.0
+    return max(2 * math.sqrt(2 * p * (1 - p) / n_runs), 1.0 / n_runs)
+
+
+def power_report(target: Path, runs: int = 3, min_delta: float = 0.10, results: list[str] | None = None,
+                 case_glob: str | None = None) -> list[dict]:
+    """Before an A/B: can n value cases x `runs` per arm detect `min_delta`, and is there headroom above the baseline?
+    The floor is the noise margin at the baseline pass rate (0.5, the worst case, when no baseline was run)."""
+    out = []
+    files = find_skill_files(target)
+    for f in files:
+        unit = unit_for(f, target)
+        fm, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="replace"))
+        name = fm.get("name") or f.parent.name
+        one = unit is not None and unit.resolve() == f.parent.resolve()  # the unit is this skill: every case is its own
+        kinds = case_kinds(unit) if unit else {}
+        n = sum(1 for cid, c in kinds.items() if (c.get("kind") or cid.split("-")[0]) in VALUE_KINDS and not c.get("decoy")
+                and (not case_glob or case_match(cid, case_glob))
+                and (one or c.get("_skill", "").split(":")[-1] == name))
+        ab = ab_report(unit, results, skill=None if one else name, case_glob=case_glob) if unit else None
+        base = ab["pass_without"] if ab else None
+        p = base if base is not None else 0.5
+        floor = noise_floor(p, n * runs) if n else None
+        headroom = round(1.0 - base, 2) if base is not None else None
+        goal = min(min_delta, headroom) if headroom is not None else min_delta
+        r = {"skill": name, "unit": str(unit) if unit else None, "cases": n, "runs": runs, "baseline": base,
+             "floor": round(floor, 3) if floor is not None else None, "headroom": headroom, "min_delta": min_delta}
+        if not n:
+            r.update(detect=None, lever="write value cases first (evergreen-test)")
+        elif floor <= goal:
+            r.update(detect=True, lever=None)
+        elif goal <= 0:
+            r.update(detect=False, lever="no headroom: the baseline passes every run; harder cases, or CUT")
+        else:
+            need = next((k for k in range(runs + 1, 201) if noise_floor(p, n * k) <= goal), None)
+            more = next((m for m in range(n + 1, 501) if noise_floor(p, m * runs) <= goal), None)
+            levers = [f"{need} runs per arm" if need else "runs alone cannot get there (over 200)"]
+            if more:
+                levers.append(f"{more} value cases at {runs} runs")
+            levers += ["a graded score (partial credit) instead of all-pass", "drop cases both arms always pass or always fail"]
+            r.update(detect=False, runs_needed=need, cases_needed=more, lever="; else ".join(levers))
+        out.append(r)
+    return out
+
+
+def render_power(r: dict) -> str:
+    pct = lambda x: "?" if x is None else f"{x * 100:.0f}"  # noqa: E731
+    base = f"{pct(r['baseline'])}%" if r["baseline"] is not None else "not run (assumed 50%)"
+    head = f"{r['skill']}: {r['cases']} value case(s) x {r['runs']} runs per arm, baseline {base}"
+    if r["detect"] is None:
+        return f"{head}\n  cannot detect: no value cases; {r['lever']}"
+    line = f"  noise floor {pct(r['floor'])} pts, headroom {pct(r['headroom'])} pts, min-delta {pct(r['min_delta'])} pts"
+    v = "can detect" if r["detect"] else f"cannot detect; cheapest lever: {r['lever']}"
+    return f"{head}\n{line}\n  {v}"
 
 
 def verdict(static: dict, ab: dict | None) -> tuple[str, str]:
@@ -892,6 +964,12 @@ def verdict(static: dict, ab: dict | None) -> tuple[str, str]:
             return "UNPROVEN", "every value case failed in both arms: the cases are broken or too hard to judge anything"
         if d <= -m:
             return "CUT", f"worse with the skill: {pts}; the baseline wins, retire it rather than tune it"
+        sd, sm = ab.get("score_delta", 0), ab.get("score_margin", 1)
+        if -m < d < m and sd >= sm:  # all-pass ties but the mean grader score gains beyond its own noise
+            spts = f"mean grader score {sd * 100:+.0f} points (noise margin {sm * 100:.0f}); all-pass {pts}"
+            if cr >= AB_COST_TRIM or static["static"] == "SUSPECT":
+                return "TRIM", f"a real gain on {spts} at {cr}x the cost; cut the general advice and re-run to keep it for less"
+            return "KEEP", f"a real gain on {spts} at {cr}x the cost"
         if d < m:
             if ab["pass_without"] >= AB_CEILING:
                 return "CUT", f"the model already passes {int(ab['pass_without'] * 100)}% without the skill ({pts}); " \
@@ -1056,7 +1134,8 @@ def render(r: dict) -> str:
     ab = r.get("ab")
     if ab:
         L.append(f"  A/B      {len(ab['cases'])} value case(s), {ab['runs_with']}/{ab['runs_without']} runs: pass "
-                 f"{int(ab['pass_with'] * 100)}% with, {int(ab['pass_without'] * 100)}% without · cost x{ab['cost_ratio']} · "
+                 f"{int(ab['pass_with'] * 100)}% with, {int(ab['pass_without'] * 100)}% without · mean score "
+                 f"{ab.get('score_with')} vs {ab.get('score_without')} (margin {ab.get('score_margin')}) · cost x{ab['cost_ratio']} · "
                  f"turns x{ab['turns_ratio']} · time x{ab['time_ratio']}")
     else:
         L.append("  A/B      none yet (claude plugin eval, with-without, on the action and outcome cases)")
@@ -1251,6 +1330,15 @@ def cmd_worth(a):
         set_manual(unit, name, a.set, a.why or "", a.replaced_by)
         print(f"[worth] {name}: {a.set} set by hand in {unit / 'evergreen.json'}")
         return
+    if a.power:
+        if a.runs < 1 or a.min_delta <= 0:
+            print("[worth] --power needs --runs of 1 or more and --min-delta above 0", file=sys.stderr)
+            sys.exit(2)
+        rows = power_report(target, runs=a.runs, min_delta=a.min_delta / 100, results=a.results, case_glob=a.case)
+        print(json.dumps(rows, indent=2) if a.json else "\n\n".join(render_power(r) for r in rows) or "[worth] no SKILL.md")
+        if a.strict and any(r["detect"] is False for r in rows):
+            sys.exit(1)
+        return
     probe_rep = None
     if a.heavy:
         a.probe, a.ab = not a.no_probe, True
@@ -1430,6 +1518,108 @@ HELP_WORDS = re.compile(r"\b(saved|fixed|faster|helped|caught|cut|fewer|prevente
 LEARN_ENTRY = re.compile(r"(?m)^- (L-\d+)\b[^\n]*?\((\d{4}-\d\d-\d\d)")
 
 
+GATE_MECHANISMS = {"turns": "turns", "time": "durationSeconds"}  # what a change can predict besides the bill
+
+
+def arm_runs(paths: list[str], arm: str, case_glob: str | None, kinds: dict[str, dict]) -> dict[str, list[dict]]:
+    """Latest runs of one arm per value case across result files: {case: [run, ...]}, errored runs left out."""
+    latest: dict[str, tuple[str, list[dict]]] = {}
+    for f in result_files(Path("."), paths):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        stamp = d.get("startedAt") or f.parent.name
+        for c in d.get("cases") or []:
+            cid = c.get("name") or ""
+            meta = kinds.get(cid, {})
+            if (meta.get("kind") or cid.split("-")[0]) not in VALUE_KINDS or meta.get("decoy"):
+                continue
+            if case_glob and not case_match(cid, case_glob):
+                continue
+            runs = [r for r in (c.get("arms") or {}).get(arm) or [] if not r.get("error")]
+            if runs and (cid not in latest or stamp > latest[cid][0]):
+                latest[cid] = (stamp, runs)
+    return {k: v for k, (_, v) in latest.items()}
+
+
+def adoption_gates(before: dict[str, list[dict]], after: dict[str, list[dict]], mechanism: str, band: float = 5.0,
+                   cost_margin: float = 10.0, mech_margin: float = 10.0) -> dict:
+    """Adopt a candidate (a trim, an effort cut, a model swap) over the incumbent only when three gates set before the
+    run all pass on the cases both sides measured: mean grader score within `band` points of the incumbent, cost per
+    case set lower by more than `cost_margin` percent, and the predicted `mechanism` (turns, time) lower by more than
+    `mech_margin` percent. A cost win without the mechanism is an unexplained confound; the mechanism without a cost
+    win is a change that did not bite. Both are rejections."""
+    if mechanism not in GATE_MECHANISMS:
+        raise ValueError(f"mechanism must be one of {', '.join(GATE_MECHANISMS)}")
+    if band < 0 or not 0 < cost_margin < 100 or not 0 < mech_margin < 100:
+        raise ValueError("band must be 0 or more and each margin between 0 and 100 percent")
+    common = sorted(set(before) & set(after))
+    if not common:
+        raise ValueError("no value case was measured in both result sets")
+
+    def side(runs_by_case: dict[str, list[dict]]) -> dict:
+        scores, cost, mech = [], 0.0, 0.0
+        for cid in common:
+            rs = runs_by_case[cid]
+            scores += [float(r["score"]) if r.get("score") is not None else float(bool(r.get("passed"))) for r in rs]
+            cost += sum(float(r.get("costUsd") or 0) for r in rs) / len(rs)
+            mech += sum(float(r.get(GATE_MECHANISMS[mechanism]) or 0) for r in rs) / len(rs)
+        return {"score": round(sum(scores) / len(scores), 3), "cost_usd": round(cost, 4), mechanism: round(mech, 2),
+                "runs": len(scores)}
+
+    b, a = side(before), side(after)
+    drop = lambda k: round((1 - a[k] / b[k]) * 100, 1) if b[k] else 0.0  # noqa: E731
+    gates = {
+        "quality": {"pass": round((b["score"] - a["score"]) * 100, 6) <= band,
+                    "delta_points": round((a["score"] - b["score"]) * 100, 1), "band": band},
+        "cost": {"pass": drop("cost_usd") > cost_margin, "drop_pct": drop("cost_usd"), "margin": cost_margin},
+        "mechanism": {"pass": drop(mechanism) > mech_margin, "metric": mechanism, "drop_pct": drop(mechanism),
+                      "margin": mech_margin},
+    }
+    failed = [k for k, g in gates.items() if not g["pass"]]
+    if not failed:
+        why = "all three gates pass"
+    elif failed == ["mechanism"]:
+        why = f"cheaper without fewer {mechanism}: an unexplained confound that will not survive real use"
+    elif failed == ["cost"]:
+        why = f"fewer {mechanism} but no cost win beyond the margin: the change did not bite"
+    else:
+        why = "failed gates: " + ", ".join(failed)
+    return {"decision": "REJECT" if failed else "ADOPT", "why": why, "cases": common, "before": b, "after": a,
+            "gates": gates}
+
+
+def cmd_worth_gate(a):
+    target = Path(a.target).expanduser().resolve()
+    files = find_skill_files(target)
+    unit = (unit_for(files[0], target) if files else None) or (target if (target / "evergreen.json").exists() else None)
+    kinds = case_kinds(unit) if unit else {}
+    for flag, paths in (("--before", a.before), ("--after", a.after)):
+        if not result_files(Path("."), paths):
+            print(f"worth-gate: no aggregate-result.json under {flag} {' '.join(paths)}", file=sys.stderr)
+            sys.exit(2)
+    try:
+        r = adoption_gates(arm_runs(a.before, a.arm, a.case, kinds), arm_runs(a.after, a.arm, a.case, kinds),
+                           a.mechanism, a.band, a.cost_margin, a.mech_margin)
+    except ValueError as e:
+        print(f"worth-gate: {e}", file=sys.stderr)
+        sys.exit(2)
+    if a.json:
+        print(json.dumps(r, indent=2))
+        sys.exit(0 if r["decision"] == "ADOPT" else 1)
+    g, m = r["gates"], a.mechanism
+    mark = lambda k: "pass" if g[k]["pass"] else "FAIL"  # noqa: E731
+    print(f"{r['decision']}: {r['why']} ({len(r['cases'])} case(s), {a.arm} arm)")
+    print(f"  quality    {mark('quality')}  mean score {r['before']['score']} -> {r['after']['score']} "
+          f"({g['quality']['delta_points']:+} points, band {g['quality']['band']:g})")
+    print(f"  cost       {mark('cost')}  ${r['before']['cost_usd']} -> ${r['after']['cost_usd']} per case set "
+          f"({g['cost']['drop_pct']}% lower, margin {g['cost']['margin']:g}%)")
+    print(f"  mechanism  {mark('mechanism')}  {m} {r['before'][m]} -> {r['after'][m]} per case set "
+          f"({g['mechanism']['drop_pct']}% lower, margin {g['mechanism']['margin']:g}%)")
+    sys.exit(0 if r["decision"] == "ADOPT" else 1)
+
+
 def helped(target: Path, technique: str, since: str | None = None, results: list[str] | None = None) -> dict:
     """helped, neutral or hurt for one technique (a case-id glob, a rule id or a word) in one unit, with evidence.
 
@@ -1516,6 +1706,275 @@ def cmd_dup(a):
     return 0
 
 
+# harvestwright: as-non-discriminating https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/analyzer.md tier A 2026-12-04
+# Per-grader scan of the with-versus-without runs (idea credited, Apache-2.0; code written fresh). A case-level pass
+# rate hides which single check carries the gain: one grader that passes in both arms proves nothing about the skill,
+# one that fails in both is broken or out of reach, one that fails only with the skill marks harm.
+ASSERT_CLASSES = ("discriminating", "non-discriminating", "broken", "harmful", "flaky")
+
+
+def assertion_classes(unit: Path, results: list[str] | None = None, case_glob: str | None = None) -> dict:
+    """Each (case, grader) on the latest with-without result of its case: pass counts per arm and a class.
+
+    discriminating: passes every with run, fails every without run. non-discriminating: passes every run in both
+    arms. broken: fails every run in both arms. Decoy cases are left out. harmful: fails every with run, passes every without run. flaky:
+    anything else (it flips inside an arm); `lean` says which arm passes it more often."""
+    files = result_files(unit, results)
+    kinds = case_kinds(unit)
+    latest: dict[str, tuple[str, dict]] = {}
+    for f in files:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if (d.get("suite") or {}).get("ablation", "with-without") != "with-without":
+            continue
+        for c in d.get("cases") or []:
+            cid = c.get("name") or ""
+            arms = c.get("arms") or {}
+            if not cid or not arms.get("with") or not arms.get("without"):
+                continue
+            if case_glob and not case_match(cid, case_glob):
+                continue
+            if kinds.get(cid, {}).get("decoy") or cid.startswith("decoy"):
+                continue  # a decoy should pass in both arms; that is its job, not a weak check
+            stamp = d.get("startedAt") or f.parent.name
+            if cid not in latest or stamp > latest[cid][0]:
+                latest[cid] = (stamp, c)
+    rows = []
+    for cid, (_, c) in sorted(latest.items()):
+        counts: dict[str, dict[str, list[int]]] = {}
+        for arm in ("with", "without"):
+            for r in c["arms"][arm]:
+                if r.get("error"):
+                    continue
+                for g in r.get("graders") or []:
+                    if g.get("scored") is False or g.get("withOnly"):
+                        continue
+                    k = counts.setdefault(g.get("name") or "?", {"with": [0, 0], "without": [0, 0]})[arm]
+                    k[0] += bool(g.get("passed")); k[1] += 1
+        for name, k in counts.items():
+            (pw, nw), (po, no) = k["with"], k["without"]
+            if not nw or not no:
+                continue
+            if pw == nw and po == no:
+                cls = "non-discriminating"
+            elif pw == 0 and po == 0:
+                cls = "broken"
+            elif pw == nw and po == 0:
+                cls = "discriminating"
+            elif pw == 0 and po == no:
+                cls = "harmful"
+            else:
+                cls = "flaky"
+            rw, ro = pw / nw, po / no
+            lean = "with" if rw > ro else "without" if ro > rw else "even"
+            rows.append({"case": cid, "grader": name, "class": cls, "with": f"{pw}/{nw}", "without": f"{po}/{no}", "lean": lean})
+    totals = {k: sum(1 for r in rows if r["class"] == k) for k in ASSERT_CLASSES}
+    return {"unit": str(unit), "files": len(files), "cases": len(latest), "rows": rows, "totals": totals}
+
+
+def cmd_worth_assert(a):
+    """Exit 0 when every grader separates the arms or flips only, 1 on a broken or harmful one (or any
+    non-discriminating one with --strict), 2 when there is nothing to read."""
+    unit = Path(a.target).expanduser().resolve()
+    if not unit.exists():
+        print(f"worth-assert: no such folder: {unit}", file=sys.stderr)
+        sys.exit(2)
+    r = assertion_classes(unit, a.results, a.case)
+    if not r["rows"]:
+        print(f"worth-assert: no with-without runs with per-grader results under {unit} ({r['files']} result files)",
+              file=sys.stderr)
+        sys.exit(2)
+    if a.json:
+        print(json.dumps(r, indent=2))
+    else:
+        t = r["totals"]
+        print(f"{len(r['rows'])} graders in {r['cases']} cases: " + ", ".join(f"{t[k]} {k}" for k in ASSERT_CLASSES))
+        for row in r["rows"]:
+            if row["class"] == "discriminating" and not a.verbose:
+                continue
+            extra = f" (leans {row['lean']})" if row["class"] == "flaky" else ""
+            print(f"  {row['class']:<18} {row['case']} / {row['grader']}: with {row['with']}, without {row['without']}{extra}")
+        if t["non-discriminating"]:
+            print("non-discriminating: passes without the skill, so it proves nothing about it; tighten it or count it as cost")
+        if t["broken"]:
+            print("broken: fails in both arms; check the grader by hand on one kept run before trusting the case")
+        if t["harmful"]:
+            print("harmful: the skill makes this check fail; send the case to evergreen-tune")
+    bad = r["totals"]["broken"] + r["totals"]["harmful"] + (r["totals"]["non-discriminating"] if a.strict_assert else 0)
+    sys.exit(1 if bad else 0)
+
+
+# harvestwright: as-mechanism-wired https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04
+# Knock-out check (idea credited, Apache-2.0; code written fresh): before trusting a tuning round, the score must be
+# shown to depend on the skill. A case is wired when a run with the skill knocked out (the without arm) scores lower by
+# more than the noise floor. With-only rounds on a case never knocked out tune a number that may not move with the skill.
+KNOCKOUT_CLASSES = ("wired", "weak", "not-wired", "unproven")
+
+
+def _arm_scores(runs: list) -> list[float]:
+    out = []
+    for r in runs or []:
+        if r.get("error"):
+            continue
+        out.append(float(r["score"]) if r.get("score") is not None else float(bool(r.get("passed"))))
+    return out
+
+
+def knockout_report(unit: Path, results: list[str] | None = None, case_glob: str | None = None) -> dict:
+    """Per case: the latest run that has both arms decides the class, every with-only run counts as a round.
+
+    wired: with mean minus without mean is above the noise floor at the pooled rate. weak: above zero but inside the
+    floor. not-wired: the knocked-out arm scores as well or better. unproven: only with-arm runs exist. Decoys and trigger
+    cases are left out (they pass both ways, or cannot fire without the skill). `blind_rounds` counts with-only runs of cases that are not wired."""
+    files = result_files(unit, results)
+    kinds = case_kinds(unit)
+    cases: dict[str, dict] = {}
+    for f in files:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        stamp = d.get("startedAt") or f.parent.name
+        for c in d.get("cases") or []:
+            cid = c.get("name") or ""
+            if not cid or (case_glob and not case_match(cid, case_glob)):
+                continue
+            k = kinds.get(cid, {})
+            if k.get("decoy") or cid.startswith("decoy") or k.get("kind") == "trigger" or cid.startswith("trigger"):
+                continue  # a trigger case is knocked out by construction: without the skill it cannot be invoked
+            arms = c.get("arms") or {}
+            w, wo = _arm_scores(arms.get("with")), _arm_scores(arms.get("without"))
+            row = cases.setdefault(cid, {"case": cid, "with_only_rounds": 0, "knockouts": 0, "proof": None})
+            if w and wo:
+                row["knockouts"] += 1
+                if row["proof"] is None or stamp > row["proof"][0]:
+                    row["proof"] = (stamp, w, wo)
+            elif w:
+                row["with_only_rounds"] += 1
+    rows = []
+    for cid, row in sorted(cases.items()):
+        out = {"case": cid, "with_only_rounds": row["with_only_rounds"], "knockouts": row["knockouts"]}
+        if row["proof"] is None:
+            out.update({"class": "unproven"})
+        else:
+            _, w, wo = row["proof"]
+            mw, mo = sum(w) / len(w), sum(wo) / len(wo)
+            pooled = (sum(w) + sum(wo)) / (len(w) + len(wo))
+            floor = noise_floor(pooled, min(len(w), len(wo)))
+            drop = mw - mo
+            cls = "wired" if drop > floor else "weak" if drop > 0 else "not-wired"
+            out.update({"class": cls, "with": round(mw, 3), "without": round(mo, 3), "drop": round(drop, 3),
+                        "floor": round(floor, 3), "runs": [len(w), len(wo)], "at": row["proof"][0]})
+        rows.append(out)
+    totals = {k: sum(1 for r in rows if r["class"] == k) for k in KNOCKOUT_CLASSES}
+    rounds = sum(r["with_only_rounds"] for r in rows)
+    blind = sum(r["with_only_rounds"] for r in rows if r["class"] != "wired")
+    return {"unit": str(unit), "files": len(files), "cases": len(rows), "rows": rows, "totals": totals,
+            "with_only_rounds": rounds, "blind_rounds": blind}
+
+
+def cmd_worth_knockout(a):
+    """Exit 0 when every case is wired, 1 when a case is not wired or with-only rounds ran on an unproven one, 2 when
+    there is nothing to read."""
+    unit = Path(a.target).expanduser().resolve()
+    if not unit.exists():
+        print(f"worth-knockout: no such folder: {unit}", file=sys.stderr)
+        sys.exit(2)
+    r = knockout_report(unit, a.results, a.case)
+    if not r["rows"]:
+        print(f"worth-knockout: no case runs under {unit} ({r['files']} result files)", file=sys.stderr)
+        sys.exit(2)
+    if a.json:
+        print(json.dumps(r, indent=2))
+    else:
+        t = r["totals"]
+        print(f"{r['cases']} cases: " + ", ".join(f"{t[k]} {k}" for k in KNOCKOUT_CLASSES)
+              + f"; {r['with_only_rounds']} with-only rounds, {r['blind_rounds']} on cases not shown wired")
+        for row in r["rows"]:
+            if row["class"] == "wired" and not a.verbose:
+                continue
+            if row["class"] == "unproven":
+                print(f"  unproven   {row['case']}: {row['with_only_rounds']} with-only rounds, never knocked out")
+            else:
+                print(f"  {row['class']:<10} {row['case']}: with {row['with']:.2f}, without {row['without']:.2f}, "
+                      f"drop {row['drop']:+.2f} vs floor {row['floor']:.2f} ({row['runs'][0]}+{row['runs'][1]} runs)")
+        if t["unproven"]:
+            print("unproven: run the without arm once (`worth --ab --arm without --append`) before tuning on these")
+        if t["not-wired"]:
+            print("not-wired: the score does not drop without the skill; the case cannot see a tuning edit")
+        if t["weak"]:
+            print("weak: the drop is inside the noise floor; add runs before trusting a round")
+    bad = r["totals"]["not-wired"] + (1 if r["blind_rounds"] and r["totals"]["unproven"] else 0)
+    sys.exit(1 if bad else 0)
+
+# harvestwright: as-blind-comparator https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/comparator.md tier A 2026-12-04
+def blind_pairs(ab: Path, every: bool = False) -> dict:
+    """(case, run) pairs of one with-versus-without folder whose replies a blind judge should compare: by default
+    the ones the evidence graders tie on with both arms passing, which the A/B cannot rank."""
+    import evergreen_ab as ab_mod
+    agg_path = ab / "aggregate-result.json"
+    agg = json.loads(agg_path.read_text(encoding="utf-8")) if agg_path.exists() else {"cases": []}
+    wd = re.compile(r"-(with|without)-(\d+)-[^\\/]*$")
+    rows, counts = [], {"pairs": 0, "tie_pass": 0, "tie_fail": 0, "decided": 0, "ungraded": 0, "no_reply": 0, "redacted": 0}
+    name = str((agg.get("suite") or {}).get("skill") or "").split(":")[-1]
+    leak = re.compile(re.escape(name), re.I) if name else None
+    for c in agg.get("cases") or []:
+        got: dict = {}
+        for arm, runs in (c.get("arms") or {}).items():
+            for i, r in enumerate(runs):
+                m = wd.search(str(r.get("workdir", "")))
+                got.setdefault(m.group(2) if m else str(i + 1), {})[arm] = None if r.get("error") else bool(r.get("passed"))
+        for n, v in sorted(got.items()):
+            replies = {}
+            for arm in ("with", "without"):
+                f = ab / f"{c.get('name')}-{arm}-{n}.jsonl"
+                replies[arm] = ab_mod.parse_stream(f.read_text(encoding="utf-8", errors="replace"))["answer"].strip() if f.exists() else ""
+            if not (replies["with"] and replies["without"]):
+                counts["no_reply"] += 1
+                continue
+            counts["pairs"] += 1
+            w, wo = v.get("with"), v.get("without")
+            kind = "ungraded" if w is None or wo is None else ("decided" if w != wo else ("tie_pass" if w else "tie_fail"))
+            counts[kind] += 1
+            if kind == "tie_pass" or every:
+                if leak and any(leak.search(t) for t in replies.values()):
+                    counts["redacted"] += 1  # a reply naming the skill would unblind the judge
+                    replies = {arm: leak.sub("[the tool]", t) for arm, t in replies.items()}
+                rows.append({"case": c.get("name"), "run": n, "grader": kind, "replies": replies})
+    return {"counts": counts, "rows": rows}
+
+
+def cmd_worth_blind(a):
+    """Write one anonymised packet per pair (outputs A and B, arm order drawn from --seed) and a separate key, so a judge
+    that writes its rubric first can rank them without knowing which arm had the skill. Exit 2 when nothing to pack."""
+    import random
+    ab = Path(a.target).expanduser().resolve()
+    r = blind_pairs(ab, a.all)
+    k = r["counts"]
+    print(f"worth-blind: {k['pairs']} pairs with both replies: {k['tie_pass']} tie both pass, {k['tie_fail']} tie both fail, "
+          f"{k['decided']} decided by the graders, {k['ungraded']} ungraded; {k['no_reply']} without a reply in one arm")
+    if not r["rows"]:
+        print("worth-blind: nothing to pack (no both-pass ties; --all packs every pair)", file=sys.stderr)
+        sys.exit(2)
+    out = Path(a.out).expanduser() if a.out else ab / "blind"
+    out.mkdir(parents=True, exist_ok=True)
+    rng, key = random.Random(a.seed), {}
+    for row in r["rows"]:
+        order = ["with", "without"]
+        rng.shuffle(order)
+        pid = f"{row['case']}-{row['run']}"
+        key[pid] = {"A": order[0], "B": order[1], "grader": row["grader"]}
+        (out / f"{pid}.md").write_text(
+            f"# Blind pair {pid}\n\nWrite the rubric (content and structure criteria, 1 to 5 each) before reading the outputs. "
+            f"Name the winner A, B or TIE with the scores; do not guess which output had the skill.\n\n"
+            f"## Output A\n\n{row['replies'][order[0]]}\n\n## Output B\n\n{row['replies'][order[1]]}\n", encoding="utf-8")
+    (out / "blind-key.json").write_text(json.dumps({"seed": a.seed, "pairs": key}, indent=2), encoding="utf-8")
+    print(f"worth-blind: {len(key)} packets in {out}, {k['redacted']} with the skill's name redacted (key: blind-key.json; keep it from the judge)")
+    sys.exit(0)
+
+
 def add_parsers(sp, common):
     s = sp.add_parser("dup", parents=[common], help="is a proposed lesson a near duplicate of a LEARNINGS.md entry? MERGE L-NNN or ADD")
     s.add_argument("learnings", help="the LEARNINGS.md to check against")
@@ -1548,6 +2007,9 @@ def add_parsers(sp, common):
     s.add_argument("--prompt", help="the task for --probe (default: the skill's first value case, else its first trigger prompt)")
     s.add_argument("--ab", action="store_true", help="run the value cases headless with and without the skill (claude -p; works on native Windows)")
     s.add_argument("--runs", type=int, default=3, help="runs per arm for --ab (default 3; use 5 inside the noise margin)")
+    s.add_argument("--power", action="store_true", help="before an A/B: the noise floor at value cases x --runs against the "
+                   "headroom and --min-delta, with the cheapest lever when the run cannot detect the gain (no model calls)")
+    s.add_argument("--min-delta", type=float, default=10.0, help="--power: smallest gain worth acting on, in points (default 10)")
     s.add_argument("--out", metavar="DIR", help="where --ab and --probe write transcripts and aggregate-result.json")
     s.add_argument("--model", help="model for --ab and --probe runs")
     s.add_argument("--var", action="append", metavar="NAME=VALUE", help="value for an evidence placeholder such as <vault> (repeatable)")
@@ -1564,5 +2026,41 @@ def add_parsers(sp, common):
     s.add_argument("--record", action="store_true", help="write the verdict into the unit's evergreen.json (worth block)")
     s.add_argument("--json", action="store_true"); s.add_argument("--verbose", "-v", action="store_true", help="full report per skill in a multi-skill run")
     s.set_defaults(fn=cmd_worth)
+    s = sp.add_parser("worth-assert", parents=[common], help="which graders separate the with and without arms: "
+                      "discriminating, non-discriminating, broken, harmful or flaky")
+    s.add_argument("target", help="a unit folder (its evals/results) or a plugin root")
+    s.add_argument("--results", nargs="*", metavar="PATH", help="aggregate-result.json files or folders (default: <unit>/evals/results)")
+    s.add_argument("--case", metavar="GLOB", action=CaseGlobs, help="only these cases (globs joined by |)")
+    s.add_argument("--strict-assert", action="store_true", help="exit 1 on a non-discriminating grader too")
+    s.add_argument("--verbose", "-v", action="store_true", help="list the discriminating graders too")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_worth_assert)
+    s = sp.add_parser("worth-knockout", parents=[common], help="knock-out check: does each case's score drop when the "
+                      "skill is taken away? wired, weak, not-wired or unproven, with the with-only rounds tuned blind")
+    s.add_argument("target", help="a unit folder (its evals/results) or a plugin root")
+    s.add_argument("--results", nargs="*", metavar="PATH", help="aggregate-result.json files or folders (default: <unit>/evals/results)")
+    s.add_argument("--case", metavar="GLOB", action=CaseGlobs, help="only these cases (globs joined by |)")
+    s.add_argument("--verbose", "-v", action="store_true", help="list the wired cases too")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_worth_knockout)
+
+    s = sp.add_parser("worth-blind", parents=[common], help="pack the replies of pairs the graders tie on into anonymised A/B files for a blind judge")
+    s.add_argument("target", help="a `worth --ab` output folder (aggregate-result.json and the run streams)")
+    s.add_argument("--out", metavar="DIR", help="where to write the packets (default <folder>/blind)")
+    s.add_argument("--seed", type=int, default=0, help="seed for the A/B order (default 0)")
+    s.add_argument("--all", action="store_true", help="pack every pair with both replies, not only both-pass ties")
+    s.set_defaults(fn=cmd_worth_blind)
+    s = sp.add_parser("worth-gate", parents=[common], help="adopt a candidate over the incumbent only when quality band, cost margin and the predicted mechanism all pass")
+    s.add_argument("target", help="the skill folder (value cases come from its unit's evals.json)")
+    s.add_argument("--before", nargs="+", required=True, metavar="PATH", help="the incumbent's aggregate-result.json files or folders")
+    s.add_argument("--after", nargs="+", required=True, metavar="PATH", help="the candidate's aggregate-result.json files or folders")
+    s.add_argument("--mechanism", required=True, choices=sorted(GATE_MECHANISMS), help="what the change predicts will fall besides the bill")
+    s.add_argument("--band", type=float, default=5.0, help="mean grader score may fall at most this many points (default 5)")
+    s.add_argument("--cost-margin", type=float, default=10.0, help="cost must fall by more than this percent (default 10)")
+    s.add_argument("--mech-margin", type=float, default=10.0, help="the mechanism must fall by more than this percent (default 10)")
+    s.add_argument("--arm", default="with", choices=("with", "without"), help="the arm to compare (default with)")
+    s.add_argument("--case", metavar="GLOB", action=CaseGlobs, help="only these value cases")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_worth_gate)
     s = sp.add_parser("worth-hook", parents=[common], help="PostToolUse hook body: warn once when an edited SKILL.md reads as mostly cost")
     s.set_defaults(fn=cmd_worth_hook)

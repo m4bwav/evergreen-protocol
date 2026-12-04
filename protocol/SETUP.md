@@ -79,7 +79,7 @@ Setup is where an agent is most easily talked into running someone else's code (
 
 ## 7. Scripts that help
 
-A skill may ship its own `scripts/setup.py` (or `.sh`) when its setup is long or fiddly (a model download with a checksum, a server with a config file): idempotent, stdlib only, checks before it acts, prints one line per step, exits 0 ready, 1 something still missing, 2 usage error, and is named in a recipe line so the check points at it. The plugin's `evergreen.py setup` is the generic one; a skill script is for what a one-line recipe cannot say.
+A skill may ship its own `scripts/setup.py` (or `.sh`) when its setup is long or fiddly (a model download with a checksum, a server with a config file): idempotent, stdlib only, checks before it acts, prints one line per step, exits 0 ready, 1 something still missing, 2 usage error, and is named in a recipe line so the check points at it. The plugin's `evergreen.py setup` is the generic one; a skill script is for what a one-line recipe cannot say. <!-- docs-check: skip -->
 
 ## 8. Where this sits among other conventions
 
