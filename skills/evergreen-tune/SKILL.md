@@ -1,6 +1,6 @@
 ---
 name: evergreen-tune
-description: "Fix a skill that failed a test or in use: did not trigger, described an action without doing it, used a forbidden route, or gave the wrong result. Reproduces in a fresh context, classifies, writes the learning, researches if stale, makes the smallest edit, re-runs the suite. Use on 'X didn't do Y', 'the skill never delegated', 'the skill didn't trigger', 'fix this skill', 'tune X', 'why did X fail', 'X keeps doing it wrong', or when evergreen-test reports a failure. Not for application bugs."
+description: "Fix a skill that failed a test or in use (did not trigger, described an action without doing it, used a forbidden route, gave the wrong result): reproduce fresh, classify, learn, research if stale, make the smallest edit, re-run. Use on 'X didn't do Y', 'the skill didn't trigger', 'fix this skill', 'tune X', 'why did X fail', or when evergreen-test reports a failure. Not for application bugs."
 ---
 <!-- harvestwright: as-stall-buckets https://github.com/anthropics/skills/tree/6e83444/skills/claude-api/shared/evals/eval-hillclimb.md tier A 2026-12-04 (stall) -->
 <!-- harvestwright: as-predict-intervals https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04 (predict before re-run) -->

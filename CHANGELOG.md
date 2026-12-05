@@ -10,6 +10,11 @@ Every change to the plugin ([README.md](README.md), `protocol/`, `skills/`, `scr
 
 Entry shape: `### C-YYYYMMDD-n · date · one-line summary`, then `because:`, `files:`, and what changed. Cite section headings, not line numbers.
 
+### C-20261205-1 · 2026-12-05 · Shorter skill descriptions, 1.13.1
+because: user request; the sixteen always-loaded descriptions totalled 9105 chars, three over 700.
+files: skills/*/SKILL.md (frontmatter description), plugin.json, .claude-plugin/plugin.json, CHANGELOG.md.
+Total 9105 to 6830 chars (-25%), none over 550. Repetition and secondary phrasings go; main triggers and the boundary clauses stay. Checked with tokenwright-catalog `tidy.py check` and `lint`; self-test passes.
+
 ### C-20261204-20 · 2026-12-04 · `.gitattributes`: `* text=auto eol=lf` replaces `* -text`
 because: PR #47 was saved with CRLF and rewrote whole files, so its merge conflicted on line endings rather than content; `* -text` stored whatever bytes a branch had. `eol=lf` also keeps the worktree LF under autocrlf, which was the reason for `-text`.
 files: .gitattributes, protocol/PORTABILITY.md (renormalised from CRLF to LF), CHANGELOG.md.

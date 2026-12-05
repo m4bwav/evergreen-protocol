@@ -1,6 +1,6 @@
 ---
 name: evergreen-test
-description: "Write and run the eval suite proving a skill or plugin works: trigger prompts and decoys, action cases proven by evidence outside the transcript, outcome cases, and a no-skill baseline. Use after a skill is written, refreshed or tuned, on 'test this skill', 'does X actually trigger', 'run the evals', 'prove X works', 'regression test the skills', 'write tests for X', 'can I trust the llm judge', 'calibrate the grader', before an LLM grader's verdicts count, or when the audit lists untested or overdue units. Failures go to evergreen-tune. Not for application code tests."
+description: "Write and run the eval suite proving a skill or plugin works: trigger prompts and decoys, action cases proven by evidence outside the transcript, outcome cases, a no-skill baseline. Use after a skill is written, refreshed or tuned, on 'test this skill', 'does X trigger', 'run the evals', 'prove X works', 'can I trust the llm judge', or when the audit lists untested units. Failures go to evergreen-tune. Not for application code tests."
 ---
 
 <!-- harvestwright: as-grader-critique https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/grader.md tier A 2026-12-04 (grader critique) -->

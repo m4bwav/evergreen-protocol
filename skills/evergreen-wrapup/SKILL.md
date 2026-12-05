@@ -1,6 +1,6 @@
 ---
 name: evergreen-wrapup
-description: "End-of-session wrap-up: harvest the transcript (corrections, refused calls, errors, repeated commands, token sinks, slow calls), keep only what saves time or tokens or raises quality, and send each survivor to its narrowest home (a test, hook or script; a skill's LEARNINGS or fix; project docs and handoff; a knowledge base or vault; the user profile; an install recipe). Use on 'wrap up', 'wrap-up', 'wrapup', 'end of session', 'consolidate what we learned', 'retro', 'compound this', 'what should we keep from this session', 'before I close this', or after a long session that changed skills, scripts or several repos. Not for one lesson mid-task (evergreen-learn), a handoff alone (everlast-capture), or merging LEARNINGS entries."
+description: "End-of-session wrap-up: harvest the transcript (corrections, refused calls, errors, repeated commands, token sinks), keep what saves time or tokens or raises quality, and send each to its narrowest home (test, hook, script, skill LEARNINGS, project docs, vault, profile, install recipe). Use on 'wrap up', 'wrapup', 'end of session', 'consolidate what we learned', 'retro', 'what should we keep from this session', or after a long session that changed skills or repos. Not for one lesson (evergreen-learn) or a handoff alone (everlast-capture)."
 ---
 
 # Evergreen wrap-up

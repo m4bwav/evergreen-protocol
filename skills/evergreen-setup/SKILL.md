@@ -1,6 +1,6 @@
 ---
 name: evergreen-setup
-description: "Get a skill running on this machine: find what it needs outside itself (tool, package, API key, local server, AI model, MCP server, database or cloud access), explain each missing piece, install what is safe, walk the user through sign-ins and access requests, re-check, and record what worked per OS and harness. Use when a skill fails for a missing piece ('command not found', 'No module named', connection refused, model not found, missing MCP tool) or a refused permission (401, 403, 'AuthorizationFailed', 'permission denied for table'), on first use on a new machine, on 'what does X need', 'set up X', 'I don't have access to', 'get me access to the database', 'X does not work on my laptop', or when writing a SETUP.md. Not for the user's own project dependencies."
+description: "Get a skill running on this machine: find what it needs outside itself (tool, package, API key, local server, model, MCP server, database or cloud access), install what is safe, walk the user through sign-ins and access, re-check, and record what worked per OS. Use when a skill fails for a missing piece ('command not found', 'No module named', connection refused, missing MCP tool) or a refused permission (401, 403, 'permission denied'), on 'set up X', 'what does X need', 'I don't have access to'. Not for the user's own project dependencies."
 ---
 
 # Evergreen setup

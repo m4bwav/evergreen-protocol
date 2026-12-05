@@ -1,6 +1,6 @@
 ---
 name: evergreen-new
-description: "Add the self-maintaining layer to a skill being created (research refresh on an adaptive schedule, learnings capture, changelog, an eval suite that proves it triggers and acts, double-linked companion files) and pick its tier. Use whenever the user asks to create, write, draft, or scaffold a skill, command, or plugin skill ('make me a skill for X', 'new skill', 'turn this into a skill'), unless they explicitly ask for a plain skill with no maintenance. The authoring itself is skill-creator's job (or create-cowork-plugin's for a whole plugin); this skill runs alongside, after the SKILL.md draft exists, and adds evergreen."
+description: "Add the self-maintaining layer to a skill being created (adaptive research refresh, learnings, changelog, an eval suite proving it triggers and acts) and pick its tier. Use whenever the user asks to create or scaffold a skill, command or plugin skill ('make me a skill for X', 'new skill', 'turn this into a skill'), unless they want a plain skill. Authoring is skill-creator's job; this runs after the SKILL.md draft exists."
 ---
 
 # Evergreen new

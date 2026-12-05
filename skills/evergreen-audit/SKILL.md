@@ -1,6 +1,6 @@
 ---
 name: evergreen-audit
-description: "Status table of the whole evergreen catalog (skills, docs, codemaps, profiles): tier, last and next check, drift, test status, link and budget problems; registers unknown units. Use on 'evergreen status', 'what's stale', 'anything due', 'audit my skills', 'check the skills', after installing or updating the plugin, in a new environment, or when a session-start hook reports due units. A read-only survey across all units: it edits nothing, and work on one named unit belongs to evergreen-refresh."
+description: "Status table of the whole evergreen catalog (skills, docs, codemaps, profiles): tier, next check, drift, tests, link and budget problems; registers unknown units. Use on 'evergreen status', 'what's stale', 'anything due', 'audit my skills', after installing or updating the plugin, or when a session-start hook reports due units. Read-only; one named unit belongs to evergreen-refresh."
 ---
 
 # Evergreen audit

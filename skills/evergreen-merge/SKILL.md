@@ -1,6 +1,6 @@
 ---
 name: evergreen-merge
-description: "Land other clones' evergreen updates in the trunk: review and merge update PRs (gh), resolve conflicts by the delta-edit rule (logs union, duplicate IDs renumbered), pull every clone and reinstall; also fold in an email update bundle or patch. Use on 'merge the update', 'merge the evergreen PR', 'review the pull requests from the plugin', 'the rebase conflicted', 'apply the patch from work', 'pull in the changes from the email', 'sync the trunk', or when an update PR or email arrives."
+description: "Land other clones' evergreen updates in the trunk: review and merge update PRs, resolve conflicts by the delta-edit rule (logs union, duplicate IDs renumbered), pull every clone and reinstall; also fold in an emailed bundle or patch. Use on 'merge the evergreen PR', 'the rebase conflicted', 'apply the patch from work', 'sync the trunk', or when an update PR or email arrives."
 ---
 
 # Evergreen merge
