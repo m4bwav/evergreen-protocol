@@ -1,6 +1,6 @@
 ---
 name: evergreen-map
-description: "Build or update a codemap of a repository or system while exploring it, so exploration is never repeated. Use when asked how a recurring codebase fits together ('walk me through this repo', 'what talks to what', 'where is Y configured', 'how does X handle auth'), before grepping around an unfamiliar repo, or on 'map this repo', 'update the codemap', 'is the map stale'. Check drift before trusting a map. Not for one-off repos; alongside, not instead of, a repo-specific skill."
+description: "Build or update a codemap of a repository while exploring it, so exploration is never repeated. Use when asked how a recurring codebase fits together ('walk me through this repo', 'what talks to what', 'where is Y configured'), before grepping an unfamiliar repo, or on 'map this repo', 'update the codemap', 'is the map stale'. Check drift before trusting a map. Not for one-off repos."
 ---
 
 # Evergreen map

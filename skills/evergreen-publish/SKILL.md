@@ -1,6 +1,6 @@
 ---
 name: evergreen-publish
-description: "Publish the evergreen plugin's self-changes (refreshes, learnings, environment facts, test runs) to the trunk repo: maintainers push to master, others push a branch and open a PR; `pull` updates a clone. Use on 'push the evergreen changes', 'publish the update', 'sync evergreen', 'open a PR for the plugin changes', 'pull the latest evergreen', 'is my evergreen clone behind', 'did the push go out', 'the publish failed', or when a hook or skill reports unpublished changes. No repo access: evergreen-notify."
+description: "Publish the evergreen plugin's self-changes (refreshes, learnings, environment facts, test runs) to the trunk: maintainers push to master, others push a branch and open a PR; `pull` updates a clone. Use on 'push the evergreen changes', 'publish the update', 'sync evergreen', 'pull the latest evergreen', 'is my clone behind', 'the publish failed', or when a hook reports unpublished changes. No repo access: evergreen-notify."
 ---
 
 # Evergreen publish

@@ -1,6 +1,6 @@
 ---
 name: evergreen-notify
-description: "Email fallback for the evergreen self-update when a machine cannot reach the trunk repo: mails digest and diff to the owner via Outlook COM, Microsoft Graph, Gmail SMTP, a Gmail connector or Chrome, else the outbox. Use on 'email me the changes', 'send the evergreen update by email', 'did the update email go out', 'the notify failed', 'set up the update email', 'this machine cannot push', or when a hook reports an unsent bundle. Pushing is evergreen-publish."
+description: "Email fallback for the evergreen self-update when a machine cannot reach the trunk repo: mails digest and diff to the owner via Outlook, Graph, Gmail SMTP or connector, or Chrome, else the outbox. Use on 'email me the changes', 'did the update email go out', 'the notify failed', 'this machine cannot push', or when a hook reports an unsent bundle. Pushing is evergreen-publish."
 ---
 
 # Evergreen notify

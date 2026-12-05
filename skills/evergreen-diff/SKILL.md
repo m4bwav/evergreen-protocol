@@ -1,6 +1,6 @@
 ---
 name: evergreen-diff
-description: "Show what the evergreen plugin changed about itself since it was installed or last reported: an update bundle with a human digest (new changelog, research and learning entries, state changes, file list) and a unified diff against the install baseline. Use on 'what changed in evergreen', 'generate the diff', 'diff the plugin', 'what did the plugin update', 'build the update bundle', 'anything to send home', or before evergreen-notify and evergreen-merge. Also to set or repair the baseline ('rebaseline', 'the diff shows the whole upgrade')."
+description: "Show what the evergreen plugin changed about itself since install or the last report: an update bundle with a digest (new changelog, research and learning entries, state, files) and a unified diff against the install baseline. Use on 'what changed in evergreen', 'generate the diff', 'build the update bundle', 'anything to send home', before evergreen-notify and evergreen-merge, or to repair the baseline ('rebaseline')."
 ---
 
 # Evergreen diff

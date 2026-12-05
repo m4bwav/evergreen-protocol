@@ -1,6 +1,6 @@
 ---
 name: evergreen-pack
-description: "Package the evergreen plugin into a single archive to email, back up, or install elsewhere: a versioned evergreen zip (folder inside, opens in 7-Zip or Explorer), an email-safe variant that Gmail accepts, and evergreen.plugin (flat, for Cowork's Save plugin button). Use on 'zip up evergreen', 'package the plugin', 'give me one file I can email myself', 'gmail blocked the zip', 'make a .plugin file', 'export evergreen for another machine', or 'bundle it for Copilot/Codex/Cursor' (which uses export instead of pack). No zipper to install: Python's built-in zip does it, with a PowerShell fallback."
+description: "Package the evergreen plugin into one archive to email, back up or install elsewhere: a versioned zip, an email-safe variant Gmail accepts, and evergreen.plugin for Cowork. Use on 'zip up evergreen', 'package the plugin', 'one file I can email myself', 'gmail blocked the zip', 'make a .plugin file', 'export evergreen for another machine'; Copilot, Codex and Cursor bundles use export instead."
 ---
 
 # Evergreen pack

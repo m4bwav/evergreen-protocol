@@ -1,6 +1,6 @@
 ---
 name: evergreen-worth
-description: "Judge whether a skill is worth its tokens, one skill or a catalog, lite scan or heavy measured run: cost per session and use, real firing rate, baselines without it, then the with-versus-without A/B deciding KEEP, TRIM or CUT (or a FIX or SUPERSEDED ruling). Use on 'is this skill worth it', 'am I overdoing this skill', 'does this skill actually help', 'is this skill useless', 'should I cut this skill', 'is it bloated', 'trim this skill', 'which of my skills are dead weight', 'audit my skills for uselessness', 'is X superseded', 'quick check of my skills', 'test this skill thoroughly', after a SKILL.md edit, or when the hook prints [evergreen-worth]. Not for triggering proofs (evergreen-test), fixes (evergreen-tune) or rewording descriptions."
+description: "Judge whether a skill is worth its tokens, one or a catalog, lite scan or measured run: cost per session, real firing rate, a with-versus-without A/B ruling KEEP, TRIM, CUT, FIX or SUPERSEDED. Use on 'is this skill worth it', 'should I cut this skill', 'is it bloated', 'is this skill useless', 'which skills are dead weight', 'is X superseded', after a SKILL.md edit, or when the hook prints [evergreen-worth]. Not for triggering proofs (evergreen-test), fixes (evergreen-tune) or rewording descriptions."
 ---
 
 <!-- harvestwright: as-noise-floor https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (worth --power) -->

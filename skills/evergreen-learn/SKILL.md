@@ -1,6 +1,6 @@
 ---
 name: evergreen-learn
-description: "Capture a lesson so the agent is never taught it twice: user corrections ('no, actually...', 'I told you before', 'remember that', 'stop doing X'), a repeated error, a workaround, an environment fact (path, port, tool quirk), or a work preference. Use when it happens, at that moment, and on 'save that as a learning', 'note that for next time', 'consolidate the learnings'. Routes it to the skill, codemap or profile file and mirrors a pointer into native memory."
+description: "Capture a lesson so the agent is never taught it twice: user corrections ('no, actually...', 'I told you before', 'remember that', 'stop doing X'), a repeated error, a workaround, an environment fact, a work preference. Use at that moment, and on 'save that as a learning', 'consolidate the learnings'. Routes it to the skill, codemap or profile file and mirrors a pointer into native memory."
 ---
 
 # Evergreen learn

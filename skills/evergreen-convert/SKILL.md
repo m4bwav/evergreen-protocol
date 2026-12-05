@@ -1,6 +1,6 @@
 ---
 name: evergreen-convert
-description: "Convert an existing skill, plugin, knowledge document, or repo doc into a self-maintaining evergreen unit: adds RESEARCH.md, CHANGELOG.md, LEARNINGS.md, evergreen.json, for skills a TESTS.md and evals suite, a Maintenance section in the main file, and either a link to the plugin's protocol or a standalone MAINTENANCE.md companion. Use on 'make X self-maintaining', 'convert X to evergreen', 'add research refresh to X', 'make this skill keep itself current', 'evergreen-ify', or when auditing skills that still refresh ad hoc (a hand-rolled state file, a 'refresh every N days' note) and should join the paradigm."
+description: "Convert an existing skill, plugin, knowledge document or repo doc into a self-maintaining evergreen unit: adds RESEARCH, CHANGELOG, LEARNINGS, evergreen.json, for skills TESTS.md and evals, and a Maintenance section or MAINTENANCE.md. Use on 'make X self-maintaining', 'convert X to evergreen', 'evergreen-ify', 'make this skill keep itself current', or for skills that still refresh ad hoc (a hand-rolled state file, a 'refresh every N days' note)."
 ---
 
 # Evergreen convert
