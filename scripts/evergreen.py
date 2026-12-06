@@ -353,16 +353,79 @@ def is_scratch_copy(path: Path) -> bool:
     return "scratchpad" in parts and "claude" in parts
 
 
+def _checkout_root(d: Path) -> Path | None:
+    for p in (d, *d.parents):
+        if (p / ".git").exists():
+            return p
+    return None
+
+
+def main_checkout_twin(d: Path) -> Path | None:
+    """The same unit in the main clone when d sits in a linked worktree and the main clone has it (L-052)."""
+    d = d.resolve()
+    root = _checkout_root(d)
+    if root is None or not is_linked_worktree(root):
+        return None
+    text = (root / ".git").read_text(encoding="utf-8", errors="replace").strip()
+    gitdir = Path(text[len("gitdir:"):].strip())
+    if not gitdir.is_absolute():
+        gitdir = root / gitdir
+    common = gitdir.resolve().parent.parent
+    if common.name != ".git":
+        return None  # a bare clone has no main checkout to point at
+    twin = common.parent / d.relative_to(root)
+    return twin if (twin / "evergreen.json").exists() else None
+
+
+def worktree_twins(d: Path) -> list[Path]:
+    """The same unit in each linked worktree of d's main clone, where a refresh may wait on its pull request (L-052)."""
+    d = d.resolve()
+    root = _checkout_root(d)
+    if root is None or not (root / ".git").is_dir() or not (root / ".git" / "worktrees").is_dir():
+        return []
+    rel = d.relative_to(root)
+    out = []
+    for w in sorted((root / ".git" / "worktrees").iterdir()):
+        try:
+            marker = Path((w / "gitdir").read_text(encoding="utf-8", errors="replace").strip())
+        except OSError:
+            continue
+        twin = marker.parent / rel
+        if (twin / "evergreen.json").exists():
+            out.append(twin)
+    return out
+
+
+def pending_worktree_check(d: Path, st: dict, fr: dict) -> None:
+    """A refresh recorded in a worktree whose branch has not merged yet: flag it, and do not call the unit STALE."""
+    mine = str(st.get("last_checked") or "")
+    best = None
+    for twin in worktree_twins(d):
+        try:
+            _, other = load_state(twin)
+        except Exception:
+            continue
+        if str(other.get("last_checked") or "") > max(mine, str((best or {}).get("last_checked") or "")):
+            best = other
+    if best is None:
+        return
+    fr["flags"].append(f"pending-merge:{best.get('last_checked')}")
+    if fr["status"] == "STALE" and freshness(best)["status"] != "STALE":
+        fr["status"] = "pending"
+        fr.pop("overdue_days", None)
+
+
 def register(unit: Path, st: dict) -> None:
     if is_scratch_copy(unit.resolve()):
         return  # a registered scratchpad copy kept its stale state in every later audit (L-039)
     reg = load_registry()
-    path = str(unit.resolve())
+    path = str((main_checkout_twin(unit) or unit).resolve())  # a worktree's copy goes stale once its branch merges or is dropped (L-052)
     entry = {"name": st.get("name"), "path": path, "kind": st.get("kind"), "tier": st.get("tier"), "source": st.get("source")}
-    reg["units"] = [u for u in reg["units"] if u.get("path") != path]
+    reg["units"] = [u for u in reg["units"] if u.get("path") != path
+                    and not (u.get("path") and str(main_checkout_twin(Path(u["path"])) or "") == path)]
     reg["units"].append(entry)
     if st.get("kind") == "plugin" and (unit / "scripts" / "evergreen.py").exists() and (unit / "protocol" / "PROTOCOL.md").exists():
-        reg["plugin_root"] = path  # what `protocol: "plugin"` units resolve to; only the evergreen plugin itself, never another plugin unit (L-024)
+        reg["plugin_root"] = str(unit.resolve())  # the plugin code that is running, worktree or not; only the evergreen plugin itself, never another plugin unit (L-024)
     save_registry(reg)
 
 
@@ -819,7 +882,10 @@ def is_linked_worktree(d: Path) -> bool:
 def discover(roots: list[Path], max_depth: int = 4) -> list[Path]:
     found: dict[str, Path] = {}
     for u in load_registry().get("units", []):
-        p = Path(u.get("path", ""))
+        if not u.get("path"):
+            continue
+        p = Path(u["path"])
+        p = main_checkout_twin(p) or p  # entries registered from a worktree before L-052
         if (p / "evergreen.json").exists():
             found[str(p.resolve())] = p
     skip = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "Library", "site-packages"}
@@ -2007,6 +2073,7 @@ def unit_flags(d: Path, st: dict, fr: dict) -> dict:
 def cmd_status(a):
     d, st = load_state(a.unit)
     fr = unit_flags(d, st, freshness(st))
+    pending_worktree_check(d, st, fr)
     line = status_line(d, st, fr, verbose=True)
     if st.get("kind") == "map":
         dr = drift(st)
@@ -2030,6 +2097,7 @@ def cmd_audit(a):
             rows.append({"path": str(d), "error": str(e)})
             continue
         fr = unit_flags(d, st, freshness(st))
+        pending_worktree_check(d, st, fr)
         if getattr(a, "fetch", False):
             # a clone that is behind looks stale although the research was refreshed on another machine and merged
             remote = origin_state(d, fetched)
@@ -2064,7 +2132,7 @@ def cmd_audit(a):
             continue
         if a.brief:  # the session-start line only carries what needs a decision now; untested and overdue wait for an audit,
             # and a verify-at-use unit is news only when some of its claims are due
-            fr["flags"] = [f for f in fr["flags"] if f not in ("untested", "tests-overdue") and not f.startswith(("worth:", "fragments:"))
+            fr["flags"] = [f for f in fr["flags"] if f not in ("untested", "tests-overdue") and not f.startswith(("worth:", "fragments:", "pending-merge:"))
                            and not (f == "verify-at-use" and not fr.get("claims_due"))]
         if a.brief and fr["status"] != "STALE" and not fr["flags"]:
             continue
