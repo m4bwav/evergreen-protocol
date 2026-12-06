@@ -47,7 +47,7 @@ A skill that calls anything outside itself (an executable, an import, an environ
 ## Step 3: fill, do not stub
 
 - RESEARCH.md: write Current understanding from what the main file already asserts; put the time-sensitive claims into the Search plan's subject track as concrete queries and fill in the tooling, practice and testing tracks from the template with `<topic>` replaced; list best primary sources; add an `R-` entry summarizing the research basis of the current content, plus one for what the tooling pass found (or did not find) (even if that basis is "written from model knowledge on <date>", say so; that is exactly what the first refresh should check).
-- CHANGELOG.md: the conversion entry, plus any history you migrated.
+- CHANGELOG.md: the conversion entry, plus any history you migrated. When the unit's repository merges many parallel branches (several agents, a pull request per change), offer `"changelog_fragments": "changes/"` in the `files` map so each change is its own file (PROTOCOL.md §2).
 - LEARNINGS.md: migrate any lessons already embedded in the main file as tips or warnings if they carry a reason; otherwise leave the file with its header only. Do not invent lessons.
 - evals/evals.json (skills): write the trigger cases from the description's own phrases, two decoys from neighbouring skills, one action case with the evidence found in Step 1, one outcome case. Do not run the suite unasked; offer it (`evergreen-test`), since a first run on an old skill often finds the no-op the user converted it to fix.
 - Main file: keep the author's structure. If it had its own staleness or refresh section, replace it with the appended Maintenance section and a pointer, then log that in the changelog.

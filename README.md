@@ -136,6 +136,7 @@ Run the script by absolute path; the shell's working directory is usually your p
 - A skill that misbehaves: say what it did not do ("the delegation skill never delegated"); `evergreen-tune` reproduces it in a fresh context, classifies the failure, researches the subject's testing and tooling if the unit is stale, fixes, and re-runs. "Test this skill" or "prove X works" runs `evergreen-test`.
 - A repo: paste the `AGENTS.md` snippet; docs and codemaps in `docs/` can carry their own `evergreen.json` and `MAINTENANCE.md`.
 - A knowledge doc: `evergreen.py init <dir> --kind doc --main <file>.md ...`.
+- A unit whose repository merges many parallel branches (several agents, a pull request per change): add `"changelog_fragments": "changes/"` to the `files` map in its `evergreen.json`. Every change is then one new file in `changes/` (`evergreen.py changes new`) instead of an edit at the top of `CHANGELOG.md`, so pull requests stop conflicting there; `changes list` shows the pending ones, and the release step runs `evergreen.py changes fold <unit> --version X.Y.Z [--dry-run]`. Without the key nothing changes (`protocol/PROTOCOL.md` §2).
 
 ## Design notes
 

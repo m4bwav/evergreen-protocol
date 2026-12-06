@@ -50,6 +50,7 @@ Commands
   drift   <map-unit> [--update-sha] commits/files changed since stamped sha
   links   <unit>                    verify double links and entry IDs
   lint    <unit>                    budgets, learnings fields, consolidation, typed Related: lines
+  changes new|list|fold <unit>      changelog fragments, one file per change (files.changelog_fragments; evergreen_changes.py)
   trigger-lint <unit>|--all [--margin X]   free lexical check: weakest trigger beats strongest decoy on the description
   trigger-probe <unit> [--case ID] [--runs N] [--description TEXT] [--full]   live trigger check: claude -p killed at the first tool call
   stall <unit>|--all [--rounds N] [--json]  when tuning stalls: bucket the failures in TESTS.md (artifact, grader, infra, structural, variance)
@@ -666,14 +667,55 @@ def test_flags(st: dict, now: datetime | None = None) -> list[str]:
     return out
 
 
+# ---------- changelog fragments (PROTOCOL.md section 2) ----------
+# Opt-in per unit: `files.changelog_fragments` names a folder (`"changes/"`). Each change is then one new file there
+# instead of an entry at the top of CHANGELOG.md, so two branches never edit the same lines; the project's release
+# step folds them in (`changes fold`). Every reader of changelog entries reads CHANGELOG.md plus the pending fragments.
+
+FRAGMENTS_KEY = "changelog_fragments"
+
+
+def fragments_dir(d: Path, st: dict) -> Path | None:
+    rel = str((st.get("files") or {}).get(FRAGMENTS_KEY) or "").strip().rstrip("/\\")
+    return d / rel if rel else None
+
+
+def fragment_paths(d: Path, st: dict) -> list[Path]:
+    """Pending fragments, oldest first (names start with the date and time); a README in the folder is not one."""
+    fd = fragments_dir(d, st)
+    if fd is None or not fd.is_dir():
+        return []
+    return sorted(p for p in fd.iterdir() if p.is_file() and p.suffix.lower() == ".md" and p.name.lower() != "readme.md")
+
+
+def fragments_text(d: Path, st: dict) -> str:
+    return "".join(p.read_text(encoding="utf-8", errors="replace").rstrip("\n") + "\n\n" for p in fragment_paths(d, st))
+
+
+def slug(s: str, limit: int = 40) -> str:
+    out = re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-")[:limit].strip("-")
+    return out or "change"
+
+
+def fragment_name(unit: str, title: str, when: datetime | None = None, token: str | None = None) -> str:
+    """`YYYYMMDD-HHMMSS-<unit>-<change>-<4 hex>.md`: sorts by time, and two branches (or two agents in the same
+    second) never pick the same name."""
+    when = when or datetime.now()
+    token = token or os.urandom(2).hex()
+    return f"{when:%Y%m%d-%H%M%S}-{slug(unit, 24)}-{slug(title)}-{token}.md"
+
+
 def next_entry_id(d: Path, st: dict, prefix: str = "T", when: date | None = None) -> str:
-    """Next dated id for a log entry: <prefix>-<YYYYMMDD>-<n>, n = 1 + heads already carrying today's date."""
+    """Next dated id for a log entry: <prefix>-<YYYYMMDD>-<n>, n = 1 + heads already carrying today's date.
+    With changelog fragments, a C- id is one past the highest number in CHANGELOG.md and the pending fragments."""
     fname = {"T": "tests", "R": "research", "C": "changelog"}.get(prefix, "tests")
     p = d / ((st.get("files") or {}).get(fname) or {"T": "TESTS.md", "R": "RESEARCH.md", "C": "CHANGELOG.md"}[prefix])
     day = (when or today()).strftime("%Y%m%d")
-    n = 0
-    if p.exists():
-        n = len(re.findall(rf"^#{{2,6}}\s*{prefix}-{day}-\d+\b", p.read_text(encoding="utf-8", errors="replace"), flags=re.M))
+    txt = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+    if prefix == "C" and fragments_dir(d, st) is not None:
+        nums = [int(x) for x in re.findall(rf"^#{{2,6}}\s*C-{day}-(\d+)\b", txt + "\n" + fragments_text(d, st), flags=re.M)]
+        return f"C-{day}-{max(nums, default=0) + 1}"
+    n = len(re.findall(rf"^#{{2,6}}\s*{prefix}-{day}-\d+\b", txt, flags=re.M))
     return f"{prefix}-{day}-{n + 1}"
 
 
@@ -986,7 +1028,8 @@ def new_state(name: str, topic: str, kind: str, tier: str, main: str, protocol: 
 def unit_files(d: Path, st: dict) -> dict:
     files = {"main": d / st.get("main", "SKILL.md")}
     for k, v in (st.get("files") or {}).items():
-        files[k] = d / v
+        if k != FRAGMENTS_KEY:  # a folder, not a companion file: read through fragment_paths()
+            files[k] = d / v
     return files
 
 
@@ -1023,6 +1066,16 @@ def check_links(d: Path, st: dict) -> list[str]:
             if m:
                 problems.append(f"{names[k]}: {m.group(1)} was inserted inside the Entry shape template line; "
                                 "move the entry below the header and restore the template (L-021)")
+    frags = fragment_paths(d, st)
+    if frags:  # pending changelog fragments define and cite ids like CHANGELOG.md does
+        frag_txt = strip_comments(fragments_text(d, st))
+        frag_heads = DEF_RE.findall(frag_txt)
+        heads = DEF_RE.findall(texts.get("changelog", "")) + frag_heads
+        for rid in sorted({h for h in frag_heads if heads.count(h) > 1}):  # CHANGELOG.md alone is checked above
+            problems.append(f"{fragments_dir(d, st).name}/: {rid} is defined {heads.count(rid)} times across CHANGELOG.md "
+                            "and the pending fragments (two branches picked the same id; `changes fold` renumbers it)")
+        defined |= set(heads)
+        referenced |= set(ID_RE.findall(frag_txt))
     arch_txt = ""
     for arch in d.glob("*-ARCHIVE.md"):
         arch_txt += arch.read_text(encoding="utf-8", errors="replace")
@@ -1121,6 +1174,13 @@ def lint(d: Path, st: dict) -> list[str]:
                 notes.append(f"{head}: no 'led to:' line (L-, C-, R- ids or none)")
         if len(txt.splitlines()) > BUDGETS["tests"]:
             notes.append(f"{tp.name}: over {BUDGETS['tests']} lines; archive older runs to TESTS-ARCHIVE.md")
+    for fp in fragment_paths(d, st):  # one change per fragment, so the fold and the digest see whole entries
+        ftxt = strip_comments(fp.read_text(encoding="utf-8", errors="replace"))
+        n = len(re.findall(r"^###\s", ftxt, flags=re.M))
+        if not ftxt.strip():
+            notes.append(f"{fp.parent.name}/{fp.name}: empty changelog fragment")
+        elif n > 1:
+            notes.append(f"{fp.parent.name}/{fp.name}: {n} entries in one changelog fragment; write one fragment per change")
     notes += related_problems(d, unit_markdown(d))
     return notes
 
@@ -1366,14 +1426,19 @@ def search_corpus(units: list[tuple[str, Path, dict]], kinds: list[str]) -> list
         for kind in kinds:
             key, default = SEARCH_KINDS[kind]
             main = d / ((st.get("files") or {}).get(key) or default)
-            for p in (main, main.with_name(main.stem + "-ARCHIVE.md")):
+            extra = fragment_paths(d, st) if kind == "changes" else []  # pending changelog fragments
+            for p in [main, main.with_name(main.stem + "-ARCHIVE.md")] + extra:
                 if not p.exists():
                     continue
                 try:
                     text = p.read_text(encoding="utf-8", errors="replace")
                 except Exception:
                     continue
-                for line, head, body in split_entries(text):
+                entries = split_entries(text)
+                if not entries and p in extra and text.strip():  # a fragment in another shape (a bullet): one entry
+                    first = text.strip().splitlines()[0]
+                    entries = [(1, first.lstrip("-* ").strip(), text)]
+                for line, head, body in entries:
                     m = ENTRY_ID_RE.match(head)
                     docs.append({"unit": name, "kind": kind, "path": str(p), "line": line, "heading": head,
                                  "id": m.group(1) if m else "-", "head_toks": search_tokens(head),
@@ -1933,6 +1998,9 @@ def unit_flags(d: Path, st: dict, fr: dict) -> dict:
     cons = consolidation_due(d, st)
     if cons:
         fr["flags"].append(f"consolidate:{cons[0]}>{cons[1]}")
+    frags = fragment_paths(d, st)
+    if frags:  # changelog entries not yet folded into CHANGELOG.md (`changes fold` at the next release)
+        fr["flags"].append(f"fragments:{len(frags)}")
     return fr
 
 
@@ -1996,7 +2064,7 @@ def cmd_audit(a):
             continue
         if a.brief:  # the session-start line only carries what needs a decision now; untested and overdue wait for an audit,
             # and a verify-at-use unit is news only when some of its claims are due
-            fr["flags"] = [f for f in fr["flags"] if f not in ("untested", "tests-overdue") and not f.startswith("worth:")
+            fr["flags"] = [f for f in fr["flags"] if f not in ("untested", "tests-overdue") and not f.startswith(("worth:", "fragments:"))
                            and not (f == "verify-at-use" and not fr.get("claims_due"))]
         if a.brief and fr["status"] != "STALE" and not fr["flags"]:
             continue
@@ -3213,6 +3281,11 @@ def main(argv=None):
         erv.add_parsers(sp, common)  # review, review-read
     except Exception as e:  # optional like the sync module
         print(f"[evergreen] review command unavailable: {e}", file=sys.stderr)
+    try:
+        import evergreen_changes as ech
+        ech.add_parsers(sp, common)  # changes new|list|fold
+    except Exception as e:  # optional like the sync module
+        print(f"[evergreen] changes command unavailable: {e}", file=sys.stderr)
 
     a = p.parse_args(argv)
     if not a.cmd:
