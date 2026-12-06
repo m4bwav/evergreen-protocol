@@ -3458,5 +3458,212 @@ class ReviewSet(unittest.TestCase):
         self.assertEqual(rc, 2)
 
 
+class ChangelogFragments(unittest.TestCase):
+    """files.changelog_fragments: one file per change, every reader sees them, `changes fold` folds them (PROTOCOL.md 2)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["EVERGREEN_HOME"] = str(Path(self.tmp.name) / "home")
+        eg.set_contribute("yes")
+
+    def tearDown(self):
+        os.environ.pop("EVERGREEN_HOME", None)
+        self.tmp.cleanup()
+
+    def unit(self, name="frag", fragments="changes/"):
+        d = Path(self.tmp.name) / name
+        eg.main(["init", str(d), "--name", name, "--topic", "t", "--standalone", "--last-checked", "2026-09-01"])
+        if fragments:
+            st = json.loads((d / "evergreen.json").read_text(encoding="utf-8"))
+            st["files"]["changelog_fragments"] = fragments
+            eg.write_lf(d / "evergreen.json", json.dumps(st, indent=2) + "\n")
+        return d, eg.load_state(d)[1]
+
+    def new(self, d, title, body="because: user request\nfiles: SKILL.md", date="2026-12-05"):
+        out = capture(["changes", "new", str(d), "--title", title, "--body", body, "--date", date, "--json"])
+        return json.loads(out)
+
+    def test_without_the_setting_nothing_changes(self):
+        d, st = self.unit("plain", fragments=None)
+        before = (d / "CHANGELOG.md").read_bytes()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = eg.main(["changes", "new", str(d), "--title", "x"])
+        self.assertEqual(rc, 2)
+        self.assertIn("next id C-", buf.getvalue())
+        self.assertEqual((d / "CHANGELOG.md").read_bytes(), before)
+        self.assertFalse((d / "changes").exists())
+        self.assertEqual(eg.next_entry_id(d, st, "C", date(2026, 9, 1)), "C-20260901-2")  # count-based, as before
+        self.assertNotIn("changelog_fragments", eg.unit_files(d, st))
+        self.assertFalse(any(f.startswith("fragments:") for f in eg.unit_flags(d, st, eg.freshness(st))["flags"]))
+
+    def test_new_writes_one_file_per_change_and_ids_count_the_fragments(self):
+        d, st = self.unit()
+        before = (d / "CHANGELOG.md").read_bytes()
+        a = self.new(d, "Add the fold command")
+        b = self.new(d, "Second change")
+        self.assertEqual((a["id"], b["id"]), ("C-20261205-1", "C-20261205-2"))
+        self.assertRegex(a["path"], r"^changes/\d{8}-\d{6}-frag-add-the-fold-command-[0-9a-f]{4}\.md$")
+        raw = (d / a["path"]).read_bytes()
+        self.assertEqual(raw, "### C-20261205-1 · 2026-12-05 · Add the fold command\nbecause: user request\nfiles: SKILL.md\n".encode("utf-8"))
+        self.assertEqual((d / "CHANGELOG.md").read_bytes(), before)  # never edited
+        self.assertNotEqual(eg.fragment_name("u", "same", datetime(2026, 12, 5, 9, 0, 0)),
+                            eg.fragment_name("u", "same", datetime(2026, 12, 5, 9, 0, 0)))  # the random part
+        self.assertEqual(eg.fragment_name("My Unit", "Fix: a/b!", datetime(2026, 12, 5, 9, 1, 2), "beef"),
+                         "20261205-090102-my-unit-fix-a-b-beef.md")
+        rows = json.loads(capture(["changes", "list", str(d), "--json"]))
+        self.assertEqual([r["id"] for r in rows], ["C-20261205-1", "C-20261205-2"])
+        self.assertEqual(rows[0]["title"], "Add the fold command")
+        # a body without a title is the whole entry, in the unit's own shape
+        out = json.loads(capture(["changes", "new", str(d), "--body", "- Bullet-shaped change. Reason: owner request.", "--json"]))
+        self.assertIsNone(out["id"])
+        self.assertIn("-bullet-shaped-change-", out["path"])
+
+    def test_readers_see_pending_fragments(self):
+        d, st = self.unit()
+        a = self.new(d, "Copilot approval workaround", body="because: R-20260901-1\nfiles: SKILL.md")
+        tp = d / "TESTS.md"
+        tp.write_text(tp.read_text(encoding="utf-8") + f"\n### T-20261205-1 · 2026-12-05 · manual · ci · 1/1\n- led to: {a['id']}\n", encoding="utf-8")
+        self.assertEqual([p for p in eg.check_links(d, st) if a["id"] in p], [])  # defined in the fragment, not missing
+        # a fragment citing an id nobody defines is caught like a CHANGELOG.md entry would be
+        self.new(d, "Bad cite", body="because: L-099")
+        self.assertIn("referenced but never defined: L-099", eg.check_links(d, st))
+        # two branches picked the same id: reported across CHANGELOG.md and the fragments
+        (d / "changes" / "20261205-120000-frag-clash-0000.md").write_bytes(b"### C-20260901-1 \xc2\xb7 2026-09-01 \xc2\xb7 Clash\n")
+        self.assertTrue(any("C-20260901-1 is defined 2 times across CHANGELOG.md" in p for p in eg.check_links(d, st)))
+        # lint: one change per fragment, none empty
+        (d / "changes" / "20261205-120001-frag-two-0000.md").write_text("### C-20261205-8 · x\n\n### C-20261205-9 · y\n", encoding="utf-8")
+        (d / "changes" / "20261205-120002-frag-empty-0000.md").write_text("\n", encoding="utf-8")
+        notes = eg.lint(d, st)
+        self.assertIn("changes/20261205-120001-frag-two-0000.md: 2 entries in one changelog fragment; write one fragment per change", notes)
+        self.assertIn("changes/20261205-120002-frag-empty-0000.md: empty changelog fragment", notes)
+        # search: the changes kind reads the fragments, bullet-shaped ones too
+        (d / "changes" / "20261205-120003-frag-bullet-0000.md").write_text("- Gmail refuses zips holding scripts now.\n", encoding="utf-8")
+        js = json.loads(capture(["search", "copilot approval workaround", "--unit", str(d), "--kinds", "changes", "--json"]))
+        self.assertEqual(js["hits"][0]["id"], a["id"])
+        js = json.loads(capture(["search", "gmail zips", "--unit", str(d), "--kinds", "changes", "--json"]))
+        self.assertTrue(js["hits"][0]["path"].endswith("20261205-120003-frag-bullet-0000.md"))
+        # audit and status show how many wait for the fold; the session-start line does not
+        self.assertIn("fragments:6", eg.unit_flags(d, st, eg.freshness(st))["flags"])
+        self.assertIn("fragments:6", capture(["status", str(d)]))
+        self.assertNotIn("fragments:", capture(["audit", "--brief", "--roots", str(d)]))
+
+    def test_fold_moves_entries_newest_first_renumbers_and_deletes(self):
+        d, st = self.unit()
+        cp = d / "CHANGELOG.md"
+        cp.write_bytes(cp.read_bytes().replace(b"\n", b"\r\n"))  # a CRLF changelog stays CRLF
+        a = self.new(d, "First", date="2026-09-01")  # C-20260901-1 exists: the fragment takes -2
+        self.assertEqual(a["id"], "C-20260901-2")
+        (d / "changes" / "20260901-235959-frag-other-branch-0000.md").write_bytes(  # named older: it keeps its id
+            "### C-20260901-2 · 2026-09-01 · From another branch\nbecause: user request\n".encode("utf-8"))
+        b = self.new(d, "Second", date="2026-09-01")
+        self.assertEqual(b["id"], "C-20260901-3")  # one past the highest, the clash is the fold's to fix
+        dry = json.loads(capture(["changes", "fold", str(d), "--version", "1.2.0", "--date", "2026-09-02", "--dry-run", "--json"]))
+        self.assertEqual(len(dry["folded"]), 3)
+        self.assertEqual(len(eg.fragment_paths(d, st)), 3)
+        out = capture(["changes", "fold", str(d), "--version", "1.2.0", "--date", "2026-09-02"])
+        self.assertIn("folded 3 fragment(s) into CHANGELOG.md under ## 1.2.0 (2026-09-02)", out)
+        self.assertIn("C-20260901-2 -> C-20260901-4", out)  # past every id in the fold, so Second keeps -3
+        self.assertEqual(out.count("renumbered"), 1)
+        self.assertEqual(eg.fragment_paths(d, st), [])
+        raw = cp.read_bytes()
+        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))  # no bare LF: not mixed
+        txt = raw.decode("utf-8").replace("\r\n", "\n")
+        order = [txt.index(s) for s in ("Entry shape:", "## 1.2.0 (2026-09-02)", "### C-20260901-3 · 2026-09-01 · Second",
+                                         "### C-20260901-4 · 2026-09-01 · First",
+                                         "### C-20260901-2 · 2026-09-01 · From another branch", "### C-20260901-1 ")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual([p for p in eg.check_links(d, st) if "defined" in p and "times" in p], [])
+        # a second fold for the same version adds to the top of its section
+        self.new(d, "Third", date="2026-09-02")
+        capture(["changes", "fold", str(d), "--version", "1.2.0"])
+        txt = cp.read_text(encoding="utf-8")
+        self.assertEqual(txt.count("## 1.2.0"), 1)
+        self.assertLess(txt.index("## 1.2.0"), txt.index("Third"))
+        self.assertLess(txt.index("Third"), txt.index("Second"))
+        self.assertEqual(capture(["changes", "fold", str(d)]).strip(), "no pending fragments")
+
+    def test_fold_keeps_a_bullet_changelog_in_its_shape(self):
+        d, st = self.unit()
+        cp = d / "CHANGELOG.md"
+        eg.write_lf(cp, "# Changelog: frag\n\n## 0.2.0 (2026-11-28)\n\n- Old change.\n")
+        for t in ("- First bullet.", "- Second bullet."):
+            capture(["changes", "new", str(d), "--body", t])
+        capture(["changes", "fold", str(d), "--version", "0.3.0", "--date", "2026-12-05"])
+        self.assertEqual(cp.read_text(encoding="utf-8"),
+                         "# Changelog: frag\n\n## 0.3.0 (2026-12-05)\n\n- Second bullet.\n- First bullet.\n\n## 0.2.0 (2026-11-28)\n\n- Old change.\n")
+        capture(["changes", "new", str(d), "--body", "- Third bullet."])
+        capture(["changes", "fold", str(d), "--version", "0.3.0"])
+        self.assertIn("## 0.3.0 (2026-12-05)\n\n- Third bullet.\n- Second bullet.\n", cp.read_text(encoding="utf-8"))
+
+
+class FragmentsSync(unittest.TestCase):
+    """The update digest, publish's commit message and the bundle merge read changelog fragments."""
+
+    def setUp(self):
+        import shutil
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["EVERGREEN_HOME"] = str(Path(self.tmp.name) / "home")
+        eg.set_contribute("yes")
+        self.copy = Path(self.tmp.name) / "evergreen"
+        shutil.copytree(eg.plugin_root(), self.copy, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git", "*.zip", "*.plugin"))
+        self.trunk = Path(self.tmp.name) / "trunk"
+        shutil.copytree(eg.plugin_root(), self.trunk, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git", "*.zip", "*.plugin"))
+        for root in (self.copy, self.trunk):
+            st = json.loads((root / "evergreen.json").read_text(encoding="utf-8"))
+            st["files"]["changelog_fragments"] = "changes/"
+            eg.write_lf(root / "evergreen.json", json.dumps(st, indent=2) + "\n")
+        self._root = eg.plugin_root
+        eg.plugin_root = lambda: self.copy
+
+    def tearDown(self):
+        eg.plugin_root = self._root
+        os.environ.pop("EVERGREEN_HOME", None)
+        self.tmp.cleanup()
+
+    def test_digest_lists_fragments_and_merge_renumbers_against_trunk_fragments(self):
+        self.assertEqual(es.fragment_dirs({"evergreen.json": b'{"files": {"changelog_fragments": "changes/"}}',
+                                           "profile/evergreen.json": b'{"files": {}}'}), ["changes/"])
+        self.assertEqual(es.log_name("changes/20261205-1-x.md", ["changes/"]), "CHANGELOG.md")
+        self.assertIsNone(es.log_name("changes/README.md", ["changes/"]))
+        self.assertIsNone(es.log_name("changes/20261205-1-x.md", []))
+        es.take_baseline(note="test")
+        (self.copy / "changes").mkdir()
+        (self.copy / "changes" / "20261205-100000-evergreen-remote-aaaa.md").write_text(
+            "### C-20200115-1 · 2020-01-15 · Remote change\nbecause: user request\n", encoding="utf-8")
+        ln = self.copy / "LEARNINGS.md"
+        ln.write_text(ln.read_text(encoding="utf-8").replace("## Active\n\n", "## Active\n\n### L-900 · 2020-01-15 · Remote lesson\n- Trigger: t\n"
+                      "- Hypothesis: h\n- Rule: r\n- Evidence: C-20200115-1\n- Scope: skill\n- Status: active · helpful 0 · harmful 0 · last_confirmed 2020-01-15\n\n", 1),
+                      encoding="utf-8")
+        b = es.build_bundle()
+        update = b["update"].read_text(encoding="utf-8")
+        self.assertIn("## New changelog entries\n\n- C-20200115-1 · 2020-01-15 · Remote change  (changes/20261205-100000-evergreen-remote-aaaa.md)", update)
+        # the trunk has its own pending fragment with the same id: the incoming one is renumbered, its citations follow
+        (self.trunk / "changes").mkdir()
+        (self.trunk / "changes" / "20261205-090000-evergreen-trunk-bbbb.md").write_text(
+            "### C-20200115-1 · 2020-01-15 · Trunk change\nbecause: user request\n", encoding="utf-8")
+        rep = es.merge(b["dir"], trunk=self.trunk, use_git=False)
+        self.assertEqual(rep["conflicts"], [])
+        self.assertEqual(rep["renamed"], {"C-20200115-1": "C-20200115-2"})
+        self.assertEqual((self.trunk / "changes" / "20261205-100000-evergreen-remote-aaaa.md").read_text(encoding="utf-8"),
+                         "### C-20200115-2 · 2020-01-15 · Remote change\nbecause: user request\n")
+        self.assertIn("Evidence: C-20200115-2", (self.trunk / "LEARNINGS.md").read_text(encoding="utf-8"))
+        self.assertIn("Trunk change", (self.trunk / "changes" / "20261205-090000-evergreen-trunk-bbbb.md").read_text(encoding="utf-8"))
+        rep2 = es.merge(b["dir"], trunk=self.trunk, use_git=False)  # idempotent
+        self.assertEqual(rep2["applied"] + rep2["union"] + rep2["conflicts"], [])
+
+    def test_publish_commit_message_names_new_fragments(self):
+        g = lambda *a: subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *a], cwd=str(self.copy),
+                                      check=True, capture_output=True)
+        g("init", "-q"); g("add", "-A"); g("commit", "-q", "-m", "seed")
+        (self.copy / "changes").mkdir()
+        (self.copy / "changes" / "20261205-100000-evergreen-x-cccc.md").write_text(
+            "### C-20200115-7 · 2020-01-15 · Fragment change\nbecause: user request\n", encoding="utf-8")
+        self.assertEqual(es.git_new_entries(self.copy), ["### C-20200115-7 · 2020-01-15 · Fragment change"])
+        msg = es.commit_message(self.copy, {"commit_prefix": "evergreen:"}, "test-env", ["changes/20261205-100000-evergreen-x-cccc.md"])
+        self.assertIn("(C-20200115-7)", msg.splitlines()[0])
+        self.assertNotIn("Other files", msg)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

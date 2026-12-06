@@ -37,7 +37,7 @@ EG diff --json       # {bundle, id, files, content_hash}
 
 Bundles land in `EVERGREEN_HOME/outbox/<stamp>-<env>-<hash8>/` with a `STATUS` file (`unsent`, `sent via ...`, `pending-human`). An unsent bundle with identical content is reused rather than duplicated. "No changes since the baseline" is the normal answer on most days.
 
-Read the digest before passing it on: new `C-`, `R-`, `L-` entries listed by ID; `evergreen.json` deltas (interval, dates, history, counts); every file with added and removed line counts. Changes outside the logs (protocol, skills, scripts, templates) deserve a sentence to the user, since those are what a merge can conflict on.
+Read the digest before passing it on: new `C-`, `R-`, `L-` entries listed by ID (new changelog fragments under `files.changelog_fragments` count as changelog entries); `evergreen.json` deltas (interval, dates, history, counts); every file with added and removed line counts. Changes outside the logs (protocol, skills, scripts, templates) deserve a sentence to the user, since those are what a merge can conflict on.
 
 ## Step 4: what next
 

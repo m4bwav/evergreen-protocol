@@ -73,7 +73,7 @@ EG tested <unit> --passed N --failed M [--failing ids] --target <case-id> --pred
 
 The gate compares the new failing list with the previous run's and with the holdout ids in evals/evals.json. `REGRESSED: <ids>` (holdout cases tagged `(holdout)`) means the edit broke a case that passed, or fit the cases you read; `TARGET STILL FAILING` means the edit tied and fixed nothing. Either one exits 3 and leaves the state alone: undo the edit and try a more general one. `ACCEPT: fixed <ids>` records the run (the previous list kept as `tests.prev_failing`). Without `--target`, `tested` records the run with no gate.
 
-Write the `T-` entry in TESTS.md with `led to: L-..., C-..., R-...`; log the `C-` entry in CHANGELOG.md with `because: T-..., L-...` (and `R-...` when Step 4 ran); back-fill `applied:` on any finding. When the run is clean, `failing` is cleared by `tested`; `EG flag <unit> --clear-failing <id>` clears one by hand.
+Write the `T-` entry in TESTS.md with `led to: L-..., C-..., R-...`; log the `C-` entry in CHANGELOG.md, or as a fragment when the unit sets `files.changelog_fragments` (`EG changes new`, PROTOCOL.md §2), with `because: T-..., L-...` (and `R-...` when Step 4 ran); back-fill `applied:` on any finding. When the run is clean, `failing` is cleared by `tested`; `EG flag <unit> --clear-failing <id>` clears one by hand.
 
 After a clean run, `EG worth <skill> --against HEAD` (TESTING.md §8): a fix that passes by adding mostly general text is worth a second, shorter try. A baseline that keeps winning is the `evergreen-worth` CUT case: recommend retiring, do not keep tuning.
 

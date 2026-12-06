@@ -456,12 +456,16 @@ def repo_docs(skill_dir: Path) -> list[Path]:
 def unreferenced_files(skill_dir: Path, text: str) -> list[str]:
     """Bundled files SKILL.md never names: the model finds them only by listing the folder, which it rarely does."""
     out = []
+    try:
+        frags = set(eg.fragment_paths(*eg.load_state(skill_dir)))  # pending changelog fragments are log entries too
+    except Exception:
+        frags = set()
     for p in sorted(skill_dir.rglob("*")):
         if not p.is_file() or p.name in ("SKILL.md", "evergreen.json") or any(
                 part in eg.PACK_EXCLUDE or part in ("evals",) for part in p.relative_to(skill_dir).parts):
             continue
         rel = p.relative_to(skill_dir).as_posix()
-        if p.name in ("RESEARCH.md", "CHANGELOG.md", "LEARNINGS.md", "TESTS.md", "MAINTENANCE.md", "LEARNINGS-ARCHIVE.md"):
+        if p.name in ("RESEARCH.md", "CHANGELOG.md", "LEARNINGS.md", "TESTS.md", "MAINTENANCE.md", "LEARNINGS-ARCHIVE.md") or p in frags:
             continue  # evergreen companions: maintenance records, not content for the task
         parts = rel.split("/")
         # a folder counts when it is named on its own (`templates/npm/`), not as the start of another file's path

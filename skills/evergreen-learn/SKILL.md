@@ -47,7 +47,7 @@ Entry:
 
 Trigger and Hypothesis are required; give Evidence whenever there is any. When two learnings conflict, or one came from a failed attempt, open its Evidence before acting on it (after WikiTrace, https://huggingface.co/papers/2611.14320: lessons cut loose from their evidence make agents fail tasks they solve without memory). Then `EG bump <unit> --learnings`. When the unit is the plugin (its own LEARNINGS.md or `profile/`), `bump` also publishes the self-update where this install said yes to contributing (`[notify] ...` in its output).
 
-If the learning proves a claim in the unit's main file wrong: fix the main file now (delta edit), log a `C-` entry `because: L-<id>`, and `EG flag <unit> --contradiction "<why>"` so the next refresh re-verifies the neighborhood.
+If the learning proves a claim in the unit's main file wrong: fix the main file now (delta edit), log a `C-` entry `because: L-<id>` (a fragment, `EG changes new`, when the unit sets `files.changelog_fragments`; PROTOCOL.md §2), and `EG flag <unit> --contradiction "<why>"` so the next refresh re-verifies the neighborhood.
 
 ## Step 4: mirror a pointer
 
