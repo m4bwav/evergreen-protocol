@@ -34,7 +34,7 @@ Read `<plugin root>/evergreen.json`. If `contradiction` is set or today is on or
 
 `notify.transports` in the config, default `["outlook", "graph", "smtp"]`:
 
-- `outlook`: classic Outlook through COM via PowerShell. The new Outlook has no COM object model, so this fails cleanly on machines that migrated (planned default from April 2026; classic stays available to at least 2029).
+- `outlook`: classic Outlook through COM via PowerShell. The new Outlook has no COM object model, so this fails cleanly on machines that migrated (enterprise opt-out from March 2027, moved from April 2026; classic stays available to at least 2029).
 - `graph`: Microsoft Graph PowerShell SDK, delegated `Mail.Send`, non-interactive. Needs the `Microsoft.Graph.Users.Actions` module and one earlier interactive `Connect-MgGraph -Scopes Mail.Send` so a cached token exists. The right route on a corporate laptop with only the new Outlook, if the tenant allows self-consent for `Mail.Send` (Microsoft's 2026 default does).
 - `smtp`: `smtp.gmail.com:587` STARTTLS with a Gmail app password (still supported in 2026; needs 2-Step Verification; 500 recipients a day). The unattended route at home and in Linux sandboxes where port 587 is open. Attachments are `.patch`, `.json`, `.md`: none are on Gmail's blocked list.
 - `compose-url` (only on request, `--transport compose-url`): opens a Gmail compose window prefilled with the digest; the user attaches `changes.patch` and clicks Send. Recorded as `pending-human`, not sent.

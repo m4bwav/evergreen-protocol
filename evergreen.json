@@ -40,7 +40,13 @@
     }
   ],
   "contradiction": null,
-  "events": [],
+  "events": [
+    {
+      "date": "2027-03-01",
+      "label": "new-outlook-enterprise-opt-out",
+      "settle_days": 2.0
+    }
+  ],
   "streak": {
     "quiet": 0,
     "pinned_min": 1,
@@ -79,10 +85,22 @@
       "note": "2026-09-06 targeted refresh alongside the unity-agent build: /skill-doctor GA, plugin path/BOM checks, function-hooks proposal, two testing harnesses to point at"
     },
     {
+      "date": "2026-09-08",
+      "m": 0.4,
+      "interval_after": 3,
+      "note": "scheduled refresh in an install, carried in 2026-12-05: portable frontmatter fields, Codex/Copilot hook payloads, SkillShift hygiene rule, plugin eval flags, Outlook date, context-engineering-kit pointed"
+    },
+    {
       "date": "2026-09-09",
       "m": 0.45,
       "interval_after": null,
       "note": "2026-09-10 four-track refresh: claude plugin eval withdrawn from docs (TESTING 6 demoted), SessionEnd budget adjustable to 60 s, SKILL.md frontmatter set (tags gone), Codex transcript_path resolved, skills-net-negative paper, skillsaw pointer; L-017"
+    },
+    {
+      "date": "2026-09-12",
+      "m": 0.7,
+      "interval_after": null,
+      "note": "scheduled refresh in an install, carried in 2026-12-05: claude plugin eval GA (2.1.269), Claude Mods beta and SessionEnd budget env var, Copilot payload names fixed, regenerate-from-source exception, scanner note"
     },
     {
       "date": "2026-09-23",
