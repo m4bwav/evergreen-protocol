@@ -6,6 +6,14 @@ Lessons about the owner's preferences or environments belong in `profile/`, not 
 
 ## Active
 
+### L-052 · 2026-12-06 · A unit registered from a worktree keeps reporting that worktree's state after the branch merges
+- Trigger: askwright was refreshed on 2026-12-05 in a worktree and merged, yet the session-start line called it overdue: the registry held two worktree paths (the 2026-11-28 refresh and the 2026-12-05 one) and not the main clone, and the audit read the older copy
+- Hypothesis: `register` keyed units by the exact folder `checked` ran in, and refreshes run in a fresh worktree each time, so each refresh added an entry that nothing updated once its branch merged
+- Rule: the registry names a unit's main checkout; a worktree copy only counts as a refresh waiting on its pull request (`pending-merge`), never as the unit
+- Evidence: C-20261206-1
+- Scope: scripts/evergreen.py (register, discover, status, audit)
+- Status: active · helpful 0 · harmful 0 · last_confirmed 2026-12-06
+
 ### L-051 · 2026-09-12 · Transcribe payload field names from the fetched page, never from a sibling tool's convention
 - Trigger: R-20260908-3 recorded Copilot CLI's `postToolUse` fields as `session_id, tool_name, tool_input, tool_result` (Claude Code's and Codex's spelling); the reference page has `sessionId, toolName, toolArgs, toolResult` (R-20260912-3). A hook wired from the table would have matched nothing and failed silently
 - Hypothesis: when three tools share a shape, the summary of the third gets written in the first's vocabulary; field names are the one kind of fact where a paraphrase is a wrong answer

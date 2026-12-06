@@ -528,6 +528,49 @@ class Scaffold(unittest.TestCase):
         eg.register(me, {"name": "evergreen", "kind": "plugin", "tier": "fast"})
         self.assertEqual(eg.load_registry()["plugin_root"], str(me.resolve()))
 
+    def _clone_with_worktree(self):
+        root = Path(self.tmp.name)
+        main, wt = root / "main", root / "main-wt-refresh"
+
+        def g(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=str(main), check=True,
+                           capture_output=True)
+        main.mkdir()
+        g("init", "-q", "-b", "main")
+        u = main / "skills" / "u"
+        eg.main(["init", str(u), "--name", "u", "--topic", "t", "--tier", "moderate", "--standalone", "--last-checked", "2026-01-01"])
+        g("add", "-A")
+        g("commit", "-q", "-m", "unit")
+        g("worktree", "add", "-q", "-b", "refresh", str(wt))
+        return u, wt / "skills" / "u"
+
+    def test_register_from_a_worktree_registers_the_main_checkout(self):
+        unit, twin = self._clone_with_worktree()
+        self.assertEqual(eg.main_checkout_twin(twin), unit.resolve())
+        self.assertIsNone(eg.main_checkout_twin(unit))
+        eg.main(["checked", str(twin), "--m", "0", "--no-jitter"])
+        paths = [u["path"] for u in eg.load_registry()["units"]]
+        self.assertIn(str(unit.resolve()), paths)
+        self.assertNotIn(str(twin.resolve()), paths)
+
+    def test_register_drops_old_worktree_entries_of_the_same_unit(self):
+        unit, twin = self._clone_with_worktree()
+        reg = eg.load_registry()
+        reg["units"] = [{"name": "u", "path": str(twin.resolve()), "kind": "skill", "tier": "moderate"}]
+        eg.save_registry(reg)
+        self.assertEqual([str(p.resolve()) for p in eg.discover([])], [str(unit.resolve())])
+        eg.register(unit, {"name": "u", "kind": "skill", "tier": "moderate"})
+        self.assertEqual([u["path"] for u in eg.load_registry()["units"]], [str(unit.resolve())])
+
+    def test_a_refresh_waiting_in_a_worktree_is_pending_not_stale(self):
+        unit, twin = self._clone_with_worktree()
+        self.assertIn("STALE", capture(["status", str(unit)]))
+        eg.main(["checked", str(twin), "--m", "0", "--no-jitter"])
+        out = capture(["status", str(unit)])
+        self.assertIn("pending-merge:" + eg.today().isoformat(), out)
+        self.assertNotIn("STALE", out)
+        self.assertNotIn(" u ", capture(["audit", "--brief", "--roots", str(unit.parent)]))
+
     def test_register_skips_session_scratchpad_copies(self):
         scratch = Path(self.tmp.name) / "claude" / "proj" / "sess" / "scratchpad" / "unit"
         scratch.mkdir(parents=True)
