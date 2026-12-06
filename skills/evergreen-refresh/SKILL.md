@@ -38,7 +38,7 @@ Write, newest first, with delta edits only:
 
 1. RESEARCH.md: one `R-YYYYMMDD-n` entry per material finding (summary, track, sources, magnitude, `applied:`). Edit the affected sentences of Current understanding in place. Resolve or carry forward Open questions. Improve the Search plan if a better source appeared or one proved noisy, keeping its four tracks. Quiet check: one entry saying so, including "tooling: nothing new" and "testing: nothing new" when that is the case, so the next refresh has a baseline.
 2. Main file: edit the changed claims in place. Do not rewrite sections that did not change.
-3. CHANGELOG.md: one `C-YYYYMMDD-n` per change with `because: R-...` and `files:` (file plus section heading). Back-fill `applied: C-...` on the finding.
+3. CHANGELOG.md: one `C-YYYYMMDD-n` per change with `because: R-...` and `files:` (file plus section heading). When `evergreen.json` sets `files.changelog_fragments`, each change is a new fragment instead (`EG changes new <unit> --title ... --body ...`, PROTOCOL.md §2) and CHANGELOG.md is not edited. Back-fill `applied: C-...` on the finding.
 4. LEARNINGS.md: only if there is a procedural lesson beyond "the fact changed".
 5. Tests: when step 2 touched the main file of a skill, run its suite (`evergreen-test`; the trigger cases at least when only the description changed) before Step 4, and log the `T-` entry. A refresh that breaks a case hands it to `evergreen-tune` and says so in the report. Then `EG worth <skill> --against HEAD` (TESTING.md §8): an edit that added mostly general text, or grew the body by half, is named in the report.
 

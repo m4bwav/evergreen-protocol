@@ -15,6 +15,7 @@ This repo is the evergreen plugin: self-maintaining, self-proving skills and kno
 - Benchmark the refresh schedule (synthetic units, the real rule imported): `python scripts/bench_intervals.py`
 - Grader health (no model): `python scripts/evergreen.py grader-probe <unit> [<unit> ...]` flags regex graders that pass an empty, "I don't know", echoed or wrong-question reply, and answers already in a setup fixture (exit 1 on a flag)
 - Human review of failing eval cases (no model; askwright serves the page): `python scripts/evergreen.py review <unit> [--all] [--out DIR]` writes an askwright set, one failing case per screen; `review-read <unit> --set DIR` appends the answers to `evals/review-feedback.json`, which evergreen-tune reads first
+- Changelog fragments (a unit with `files.changelog_fragments`, PROTOCOL.md §2): `python scripts/evergreen.py changes new <unit> --title "..." --body "because: ..."` writes one file per change; `changes list <unit>`; `changes fold <unit> [--version X.Y.Z] [--dry-run]` moves them into CHANGELOG.md and deletes them (exit 2 when the unit has no fragments folder)
 - Free trigger pre-check (no model): `python scripts/evergreen.py trigger-lint <unit>` or `--all`
 - Live trigger check that stops at the first tool call (spends model runs, only when asked): `python scripts/evergreen.py trigger-probe <unit> [--case ID] [--runs N] [--description "..."]`
 - A stalled tune loop (no model): `python scripts/evergreen.py stall <unit>` or `--all` buckets the failures in TESTS.md and says what each bucket needs

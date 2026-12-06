@@ -336,6 +336,44 @@ def entry_heads(text: str) -> list[str]:
     return out
 
 
+def fragment_dirs(files: dict[str, bytes]) -> list[str]:
+    """`<unit>/<folder>/` of every unit among `files` ({relative path: bytes}) whose evergreen.json sets
+    `files.changelog_fragments` (PROTOCOL.md section 2)."""
+    out = []
+    for rel, b in files.items():
+        if Path(rel).name != "evergreen.json" or b is None:
+            continue
+        try:
+            st = json.loads(b.decode("utf-8"))
+        except Exception:
+            continue
+        sub = str(((st.get("files") or {}) if isinstance(st, dict) else {}).get(eg.FRAGMENTS_KEY) or "").strip().strip("/\\")
+        if sub:
+            parent = Path(rel).parent.as_posix()
+            out.append((sub if parent == "." else f"{parent}/{sub}").replace("\\", "/") + "/")
+    return sorted(set(out))
+
+
+def log_name(rel: str, frag_dirs: list[str] | None = None) -> str | None:
+    """The log a file belongs to: its own name for the four logs, CHANGELOG.md for a changelog fragment, else None."""
+    name = Path(rel).name
+    if name in LOG_FILES:
+        return name
+    if name.lower().endswith(".md") and name.lower() != "readme.md" and any(
+            rel.startswith(f) and "/" not in rel[len(f):] for f in frag_dirs or []):
+        return "CHANGELOG.md"
+    return None
+
+
+def fragment_heads(b: bytes) -> list[str]:
+    """A fragment's entry headings; a fragment in another shape (a bullet) is listed by its first line."""
+    heads = entry_heads(b.decode("utf-8", errors="replace"))
+    if heads:
+        return heads
+    first = next((ln.strip() for ln in b.decode("utf-8", errors="replace").splitlines() if ln.strip()), "")
+    return [first[:120]] if first else []
+
+
 def new_entry_heads(base: bytes | None, new: bytes) -> list[str]:
     old = set(entry_heads(base.decode("utf-8", errors="replace"))) if base else set()
     ids_old = {ENTRY_HEAD_RE.match(h).group(1) for h in old}
@@ -366,6 +404,7 @@ def state_delta(base: bytes | None, new: bytes) -> list[str]:
 
 def compute_changes(base_files: dict[str, bytes], cur: dict[str, bytes]) -> list[dict]:
     changes = []
+    frag_dirs = fragment_dirs({**base_files, **cur})
     for rel in sorted(set(base_files) | set(cur)):
         base, new = base_files.get(rel), cur.get(rel)
         if base == new:
@@ -386,8 +425,11 @@ def compute_changes(base_files: dict[str, bytes], cur: dict[str, bytes]) -> list
                 if tag in ("replace", "insert"):
                     plus += j2 - j1
             c["plus"], c["minus"] = plus, minus
-            if Path(rel).name in LOG_FILES:
-                c["entries"] = new_entry_heads(base, new)
+            log = log_name(rel, frag_dirs)
+            if log:
+                c["log"] = log
+                c["entries"] = new_entry_heads(base, new) if Path(rel).name in LOG_FILES else (
+                    fragment_heads(new) if base is None else [])
             if Path(rel).name == "evergreen.json":
                 c["state"] = state_delta(base, new)
                 try:
@@ -413,7 +455,7 @@ def build_update_md(changes: list[dict], base_meta: dict | None, bundle_id: str,
                          ("New test runs", "TESTS.md")):
         rows = []
         for c in changes:
-            if Path(c["path"]).name == fname:
+            if (c.get("log") or Path(c["path"]).name) == fname:
                 for h in c.get("entries") or []:
                     rows.append(f"- {h.lstrip('# ').strip()}" + (f"  ({c['path']})" if "/" in c["path"] else ""))
         if rows:
@@ -1240,11 +1282,37 @@ def merge(source: Path, trunk: Path | None = None, dry_run: bool = False, use_gi
                 return d
         return "."
 
+    # changelog fragments (PROTOCOL.md section 2): the folders the trunk's units name, and any the bundle's state adds
+    trunk_states = {p_.relative_to(trunk).as_posix(): p_.read_bytes() for p_ in trunk.rglob("evergreen.json")
+                    if ".git" not in p_.parts and inside(p_, trunk)}
+    frag_dirs = fragment_dirs({**trunk_states, **{k: json.dumps(v).encode("utf-8")
+                                                  for k, v in (manifest.get("state") or {}).items() if isinstance(v, dict)}})
+
+    def trunk_fragments(unit: str) -> str:
+        """The trunk's pending fragments of a unit, as one text, so an incoming C- id is checked against them too."""
+        out = ""
+        for f in frag_dirs:
+            if unit_of(f) == unit:
+                fd = trunk / f
+                if fd.is_dir():
+                    out += "".join(x.read_text(encoding="utf-8", errors="replace") + "\n" for x in sorted(fd.glob("*.md")))
+        return out
+
     renamed_by_unit: dict[str, dict[str, str]] = {}
+    c_entries: dict[str, list] = {}  # incoming C- entries per unit: CHANGELOG.md hunks and new fragments, planned together
     for fp in files:  # a log created on both sides (test-init here and there) is planned like a modified one
-        if Path(fp.path).name in LOG_FILES and fp.status in ("modified", "added") and (trunk / fp.path).exists():
+        name = Path(fp.path).name
+        if name == "CHANGELOG.md" and fp.status in ("modified", "added") and (trunk / fp.path).exists():
+            c_entries.setdefault(unit_of(fp.path), []).extend(entries_from_hunks(fp))
+        elif log_name(fp.path, frag_dirs) == "CHANGELOG.md" and name != "CHANGELOG.md" and fp.status == "added":
+            c_entries.setdefault(unit_of(fp.path), []).extend(entries_from_hunks(fp))
+        elif name in LOG_FILES and fp.status in ("modified", "added") and (trunk / fp.path).exists():
             ttxt = (trunk / fp.path).read_text(encoding="utf-8", errors="replace")
             renamed_by_unit.setdefault(unit_of(fp.path), {}).update(plan_renames(ttxt, entries_from_hunks(fp)))
+    for unit, entries in c_entries.items():
+        cl = trunk / ("CHANGELOG.md" if unit == "." else f"{unit}/CHANGELOG.md")
+        ttxt = (cl.read_text(encoding="utf-8", errors="replace") if cl.exists() else "") + "\n" + trunk_fragments(unit)
+        renamed_by_unit.setdefault(unit, {}).update(plan_renames(ttxt, entries))
     for unit, renamed in renamed_by_unit.items():
         if not renamed:
             continue
@@ -1633,6 +1701,15 @@ def git_new_entries(root: Path, ref: str = "HEAD") -> list[str]:
             continue
         base = eg.git(["show", f"{ref}:{rel}"], root)
         heads += new_entry_heads(base.encode("utf-8") if base is not None else None, p.read_bytes())
+    for unit in (root, root / "profile"):  # changelog fragments that `ref` does not have yet
+        try:
+            _, st = eg.load_state(unit)
+        except Exception:
+            continue
+        for p in eg.fragment_paths(unit, st):
+            rel = p.relative_to(root).as_posix()
+            if eg.git(["cat-file", "-e", f"{ref}:{rel}"], root) is None:
+                heads += [h for h in entry_heads(p.read_text(encoding="utf-8", errors="replace"))]
     return heads
 
 
@@ -1640,7 +1717,9 @@ def commit_message(root: Path, cfg: dict, env: str, changed: list[str]) -> str:
     """One subject line an owner can scan in `git log`, then the new entry IDs and the changed files."""
     heads = [re.sub(r"^###\s+", "", h) for h in git_new_entries(root)]
     ids = [h.split()[0] for h in heads]
-    logs = [c for c in changed if c.split("/")[-1] in LOG_FILES]
+    frag_dirs = fragment_dirs({rel: (root / rel).read_bytes() for rel in ("evergreen.json", "profile/evergreen.json")
+                               if (root / rel).exists()})
+    logs = [c for c in changed if log_name(c, frag_dirs)]
     other = [c for c in changed if c not in logs]
     what = ", ".join(ids[:6]) + (f" +{len(ids) - 6}" if len(ids) > 6 else "") if ids else (
         f"{len(other)} file(s)" if other else "state")
