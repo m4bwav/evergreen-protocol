@@ -6,6 +6,14 @@ Lessons about the owner's preferences or environments belong in `profile/`, not 
 
 ## Active
 
+### L-051 · 2026-09-12 · Transcribe payload field names from the fetched page, never from a sibling tool's convention
+- Trigger: R-20260908-3 recorded Copilot CLI's `postToolUse` fields as `session_id, tool_name, tool_input, tool_result` (Claude Code's and Codex's spelling); the reference page has `sessionId, toolName, toolArgs, toolResult` (R-20260912-3). A hook wired from the table would have matched nothing and failed silently
+- Hypothesis: when three tools share a shape, the summary of the third gets written in the first's vocabulary; field names are the one kind of fact where a paraphrase is a wrong answer
+- Rule: when a finding records identifiers (JSON keys, flags, env var names, file names), copy them verbatim from the fetched source into the finding and into any table, and say which page they came from; paraphrase the semantics, never the names
+- Evidence: C-20260912-1 (PORTABILITY.md Copilot row, in the install that found it); carried here by C-20261205-3, where the install's L-018 became L-051
+- Scope: skill (evergreen-refresh, agents/evergreen-researcher.md)
+- Status: active · helpful 0 · harmful 0 · last_confirmed 2026-09-12
+
 ### L-043 · 2026-10-24 · The with arm loads the live clone, so a skill's learnings capture writes into the source
 - Trigger: a plugin A/B where the skills tell the agent to record lessons: one with-arm run appended an entry to the
   plugin's own LEARNINGS.md in the repository, two more were refused ("sensitive file") and counted as environment

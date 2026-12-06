@@ -4,7 +4,7 @@
 
 Self-maintaining, self-proving skills and knowledge for AI agents. An evergreen unit (a skill, a doc, a codemap, a preferences profile) re-researches its topic from primary sources on an adaptive schedule, writes down what it learns so nobody teaches the agent the same thing twice, logs every change with its reason, keeps a map of any codebase it explores, and, for skills, carries the tests that prove it triggers, acts, and gets the result right, with a tuning loop for when it does not. It works in Claude Code, Cowork, and any agent that reads markdown (Copilot, Codex, Cursor, Gemini CLI), because the whole paradigm is plain files plus one small JSON state file. Scripts are conveniences, not requirements.
 
-This plugin is its own first unit: see [RESEARCH.md](RESEARCH.md) for the evidence behind the design, [CHANGELOG.md](CHANGELOG.md) for what changed and why, [LEARNINGS.md](LEARNINGS.md) for lessons, and `evergreen.json` for its schedule (tier `fast`, checked every couple of weeks).
+This plugin is its own first unit: see [RESEARCH.md](RESEARCH.md) for the evidence behind the design, [CHANGELOG.md](CHANGELOG.md) for what changed and why, [LEARNINGS.md](LEARNINGS.md) for lessons, and `evergreen.json` for its schedule (tier `fast`, checked every few days).
 
 ## What you get
 
@@ -139,7 +139,7 @@ Run the script by absolute path; the shell's working directory is usually your p
 
 ## Design notes
 
-Five principles settle most edge cases: research beats recall on anything time-sensitive (model knowledge is a stale snapshot on fast-moving topics); lazy and never blocking (staleness is checked on use, the task comes first); delta edits, never wholesale rewrites; subject and ecosystem both, since a skill can be right about the world and wrong about the tools; evidence, not claims, since a skill that narrates an action reads exactly like one that performed it. The evidence for each, and for the interval math, the learnings format, the testing rules, and the codemap rules, is in RESEARCH.md with sources.
+Five principles settle most edge cases: research beats recall on anything time-sensitive (model knowledge is a stale snapshot on fast-moving topics); lazy and never blocking (staleness is checked on use, the task comes first); delta edits, never wholesale rewrites; subject and ecosystem both, since a skill can be right about the world and wrong about the tools; evidence, not claims, since a skill that narrates an action reads exactly like one that performed it. The evidence for each, and for the interval math, the learnings format, the testing rules, and the codemap rules, is in RESEARCH.md with sources. Comparable tools: NeoLabHQ/context-engineering-kit bundles `/decay` (evidence freshness), `/actualize` (reconcile knowledge with code changes), `/memorize` (ACE-style curation into CLAUDE.md) and `/test-skill` as separate plugins (read 2026-12-05). Evergreen differs in the adaptive schedule, the four-track research plan, the double-linked logs and the evidence rule for tests (RESEARCH.md R-20260908-2).
 
 ## Testing
 
