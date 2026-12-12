@@ -3501,6 +3501,76 @@ class ReviewSet(unittest.TestCase):
         self.assertEqual(rc, 2)
 
 
+class LogsEditedInPlace(unittest.TestCase):
+    """no-change-files and second-changelog: a changelog that every branch edits at the same spot (PROTOCOL.md 2)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["EVERGREEN_HOME"] = str(Path(self.tmp.name) / "home")
+        eg.set_contribute("yes")
+        self.repo = Path(self.tmp.name) / "repo"
+        (self.repo / ".git").mkdir(parents=True)  # a marker is enough: the check starts no git process
+        self.cwd = Path.cwd()
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        os.environ.pop("EVERGREEN_HOME", None)
+        self.tmp.cleanup()
+
+    def unit(self, rel, **files):
+        d = self.repo / rel
+        eg.main(["init", str(d), "--name", d.name, "--topic", "t", "--standalone", "--last-checked", "2026-09-01"])
+        st = json.loads((d / "evergreen.json").read_text(encoding="utf-8"))
+        st["files"].update(files)
+        eg.write_lf(d / "evergreen.json", json.dumps(st, indent=2) + "\n")
+        return d, eg.load_state(d)[1]
+
+    def flags(self, d, st):
+        return [f for f in eg.unit_flags(d, st, eg.freshness(st))["flags"] if f in eg.IN_PLACE_FLAGS]
+
+    def test_a_repository_without_change_files_is_flagged(self):
+        d, st = self.unit("skills/alpha")
+        self.assertEqual(self.flags(d, st), ["no-change-files"])
+        self.assertIn("no-change-files", capture(["status", str(d)]))
+
+    def test_change_files_or_fragments_clear_it(self):
+        d, st = self.unit(".")
+        (self.repo / "changes").mkdir()
+        self.assertEqual(self.flags(d, st), [])  # the unit's changelog is the repository's, fed by its change files
+        d2, st2 = self.unit("skills/beta", changelog_fragments="changes/")
+        (self.repo / "changes").rmdir()
+        self.assertEqual(self.flags(d2, st2), [])  # the unit's own fragments
+
+    def test_a_second_changelog_beside_the_repositorys_is_flagged(self):
+        (self.repo / "changes").mkdir()
+        (self.repo / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
+        d, st = self.unit("skills/alpha")
+        self.assertEqual(self.flags(d, st), ["second-changelog"])
+        d2, st2 = self.unit("skills/beta", changelog="../../CHANGELOG.md")
+        (d2 / "CHANGELOG.md").unlink()
+        self.assertEqual(self.flags(d2, st2), [])  # it points at the repository's changelog
+
+    def test_outside_a_git_checkout_nothing_is_flagged(self):
+        d = Path(self.tmp.name) / "loose"
+        eg.main(["init", str(d), "--name", "loose", "--topic", "t", "--standalone", "--last-checked", "2026-09-01"])
+        st = eg.load_state(d)[1]
+        self.assertEqual(self.flags(d, st), [])
+
+    def test_the_session_start_line_speaks_only_for_the_repository_in_use(self):
+        d, _ = self.unit("skills/alpha")
+        other = Path(self.tmp.name) / "elsewhere"
+        other.mkdir()
+        os.chdir(other)
+        self.assertNotIn("no-change-files", capture(["audit", "--brief", "--roots", str(self.repo)]))
+        os.chdir(d)
+        out = capture(["audit", "--brief", "--roots", str(self.repo)])
+        self.assertIn("no-change-files", out)
+        self.assertIn("edited in place by every branch (1 unit(s))", out)
+        self.assertIn("no-change-files", capture(["audit", "--roots", str(self.repo)]))  # the full audit lists every one
+        os.chdir(other)
+        self.assertIn("no-change-files", capture(["audit", "--roots", str(self.repo)]))
+
+
 class ChangelogFragments(unittest.TestCase):
     """files.changelog_fragments: one file per change, every reader sees them, `changes fold` folds them (PROTOCOL.md 2)."""
 

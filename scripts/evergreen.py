@@ -755,6 +755,41 @@ def fragments_text(d: Path, st: dict) -> str:
     return "".join(p.read_text(encoding="utf-8", errors="replace").rstrip("\n") + "\n\n" for p in fragment_paths(d, st))
 
 
+# ---------- logs edited in place (PROTOCOL.md section 2, Change files) ----------
+# A changelog that every branch edits at the same spot conflicts as soon as two pull requests are open. A repository is
+# safe when each change is one new file: the project's own change files (a `changes/` folder at the top of the
+# checkout, folded in by its release step) or the unit's `files.changelog_fragments`.
+
+IN_PLACE_FLAGS = ("no-change-files", "second-changelog")
+
+
+def checkout_top(d: Path) -> Path | None:
+    """The git checkout a folder sits in, found by walking up to a `.git` entry. No git process is started: the
+    session-start audit calls this for every unit."""
+    for p in (d, *d.parents):
+        if (p / ".git").exists():
+            return p
+    return None
+
+
+def in_place_flags(d: Path, st: dict) -> list[str]:
+    """`no-change-files`: the unit's repository has no `changes/` folder and the unit has no changelog fragments, so
+    every branch edits the changelog itself. `second-changelog`: the repository has change files, but the unit keeps a
+    changelog of its own beside the repository's, and that one is still edited by hand."""
+    if fragments_dir(d, st) is not None:
+        return []
+    log = d / ((st.get("files") or {}).get("changelog") or "CHANGELOG.md")
+    top = checkout_top(d)
+    if top is None or not log.is_file():
+        return []
+    if not (top / "changes").is_dir():
+        return ["no-change-files"]
+    root_log = top / "CHANGELOG.md"
+    if root_log.is_file() and log.resolve() != root_log.resolve():
+        return ["second-changelog"]
+    return []
+
+
 def slug(s: str, limit: int = 40) -> str:
     out = re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-")[:limit].strip("-")
     return out or "change"
@@ -2067,6 +2102,7 @@ def unit_flags(d: Path, st: dict, fr: dict) -> dict:
     frags = fragment_paths(d, st)
     if frags:  # changelog entries not yet folded into CHANGELOG.md (`changes fold` at the next release)
         fr["flags"].append(f"fragments:{len(frags)}")
+    fr["flags"] += in_place_flags(d, st)  # a changelog every branch edits at the same spot
     return fr
 
 
@@ -2089,6 +2125,7 @@ def cmd_audit(a):
     brief_seen, brief_hidden = set(), 0
     units = discover(roots, max_depth=2) if (getattr(a, "brief", False) and not a.roots) else discover(roots)  # hook: shallow walk, 15 s budget
     rows, stale, problems, failing, claim_units, consolidate_units = [], 0, 0, 0, 0, 0
+    here, in_place_here = checkout_top(Path.cwd().resolve()), 0  # the repository this session is working in
     fetched: dict = {}
     for d in sorted(units, key=lambda p: str(p).lower()):
         try:
@@ -2132,8 +2169,11 @@ def cmd_audit(a):
             continue
         if a.brief:  # the session-start line only carries what needs a decision now; untested and overdue wait for an audit,
             # and a verify-at-use unit is news only when some of its claims are due
+            # and a changelog edited in place is news only in the repository the session is working in
+            in_place = here is not None and checkout_top(d.resolve()) == here
             fr["flags"] = [f for f in fr["flags"] if f not in ("untested", "tests-overdue") and not f.startswith(("worth:", "fragments:", "pending-merge:"))
-                           and not (f == "verify-at-use" and not fr.get("claims_due"))]
+                           and not (f == "verify-at-use" and not fr.get("claims_due")) and not (f in IN_PLACE_FLAGS and not in_place)]
+            in_place_here += any(f in IN_PLACE_FLAGS for f in fr["flags"])
         if a.brief and fr["status"] != "STALE" and not fr["flags"]:
             continue
         line = status_line(d, st, fr, verbose=a.checks)
@@ -2163,6 +2203,10 @@ def cmd_audit(a):
         if consolidate_units:
             print(f"[evergreen] learnings consolidation due in {consolidate_units} unit(s) (active entries past consolidate_every): "
                   "after the user's task, run the consolidation pass (evergreen-learn).")
+        if in_place_here:
+            print(f"[evergreen] this repository's changelog is edited in place by every branch ({in_place_here} unit(s)), so two open "
+                  "pull requests conflict there: before logging a change here, give the repository change files in a pull request "
+                  "of its own (PROTOCOL.md section 2, Change files).")
         if contribute_setting() is None:
             print("[evergreen] contribution not decided on this install: ask the user once, then run `evergreen.py contribute yes|no` (see `evergreen.py contribute`).")
         return
