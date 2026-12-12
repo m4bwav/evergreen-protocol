@@ -8,6 +8,8 @@ files: scripts/evergreen_review.py (new), scripts/evergreen.py (registers it), s
 <!-- harvestwright: as-noise-floor https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (worth --power) -->
 Every change to the plugin ([README.md](README.md), `protocol/`, `skills/`, `scripts/`, `templates/`, `profile/`, `evals/`), newest first, with the reason. Reasons cite [RESEARCH.md](RESEARCH.md) findings (`R-`), [LEARNINGS.md](LEARNINGS.md) lessons (`L-`) and [TESTS.md](TESTS.md) runs (`T-`). State in `evergreen.json`. Protocol: `protocol/PROTOCOL.md`.
 
+A pull request never writes here: it adds one file in [changes/](changes/README.md), and the release folds the files in under the new version.
+
 Entry shape: `### C-YYYYMMDD-n · date · one-line summary`, then `because:`, `files:`, and what changed. Cite section headings, not line numbers.
 
 ### C-20261206-1 · 2026-12-06 · A unit refreshed in a git worktree registers its main checkout, and a refresh waiting on its pull request reads as pending, not STALE (1.19.1)
