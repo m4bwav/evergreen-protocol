@@ -3671,7 +3671,7 @@ class FragmentsSync(unittest.TestCase):
         self.assertIsNone(es.log_name("changes/README.md", ["changes/"]))
         self.assertIsNone(es.log_name("changes/20261205-1-x.md", []))
         es.take_baseline(note="test")
-        (self.copy / "changes").mkdir()
+        (self.copy / "changes").mkdir(exist_ok=True)  # the plugin has had its own changes/ since it opted in
         (self.copy / "changes" / "20261205-100000-evergreen-remote-aaaa.md").write_text(
             "### C-20200115-1 · 2020-01-15 · Remote change\nbecause: user request\n", encoding="utf-8")
         ln = self.copy / "LEARNINGS.md"
@@ -3682,7 +3682,7 @@ class FragmentsSync(unittest.TestCase):
         update = b["update"].read_text(encoding="utf-8")
         self.assertIn("## New changelog entries\n\n- C-20200115-1 · 2020-01-15 · Remote change  (changes/20261205-100000-evergreen-remote-aaaa.md)", update)
         # the trunk has its own pending fragment with the same id: the incoming one is renumbered, its citations follow
-        (self.trunk / "changes").mkdir()
+        (self.trunk / "changes").mkdir(exist_ok=True)
         (self.trunk / "changes" / "20261205-090000-evergreen-trunk-bbbb.md").write_text(
             "### C-20200115-1 · 2020-01-15 · Trunk change\nbecause: user request\n", encoding="utf-8")
         rep = es.merge(b["dir"], trunk=self.trunk, use_git=False)
@@ -3699,7 +3699,7 @@ class FragmentsSync(unittest.TestCase):
         g = lambda *a: subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *a], cwd=str(self.copy),
                                       check=True, capture_output=True)
         g("init", "-q"); g("add", "-A"); g("commit", "-q", "-m", "seed")
-        (self.copy / "changes").mkdir()
+        (self.copy / "changes").mkdir(exist_ok=True)  # the plugin has had its own changes/ since it opted in
         (self.copy / "changes" / "20261205-100000-evergreen-x-cccc.md").write_text(
             "### C-20200115-7 · 2020-01-15 · Fragment change\nbecause: user request\n", encoding="utf-8")
         self.assertEqual(es.git_new_entries(self.copy), ["### C-20200115-7 · 2020-01-15 · Fragment change"])
