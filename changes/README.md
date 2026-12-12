@@ -15,6 +15,9 @@ What changed, in a sentence or two."
 It writes `YYYYMMDD-HHMMSS-evergreen-<summary>-<4 hex>.md` with the next `C-` id. `changes list .` shows what is
 waiting. Do not set the version in a pull request either.
 
+A new lesson, research finding or test run is a file here too: add `--log learnings`, `--log research` or
+`--log tests`. The id in its heading (`L-`, `R-`, `T-`) says which log the release folds it into.
+
 A release, by a maintainer:
 
 1. `python scripts/evergreen.py changes fold . --version X.Y.Z` moves the files into CHANGELOG.md under

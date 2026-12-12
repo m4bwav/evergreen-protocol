@@ -1689,6 +1689,11 @@ DUP_ENTRY = re.compile(r"(?m)^(?:###\s+|-\s+)(L-\d+)\b")
 def near_duplicates(learnings: Path, text: str, top: int = 3) -> tuple[str, list[tuple[float, str, str]]]:
     """('MERGE L-NNN' or 'ADD', closest entries) for a proposed lesson against a LEARNINGS.md (### or bullet entries)."""
     body = learnings.read_text(encoding="utf-8", errors="replace") if learnings.exists() else ""
+    try:  # lessons waiting as fragments (PROTOCOL.md section 2) are entries too
+        body += "\n" + eg.fragments_text(*eg.load_state(learnings.parent), "learnings")
+    except Exception:
+        pass
+    body = eg.strip_comments(body)  # the template's example entry sits in a comment and would take L-001
     entries: dict[str, str] = {}
     for part in re.split(r"(?m)^(?=###\s+L-\d+|-\s+L-\d+)", body):
         m = DUP_ENTRY.match(part)

@@ -3648,8 +3648,8 @@ class ChangelogFragments(unittest.TestCase):
         (d / "changes" / "20261205-120001-frag-two-0000.md").write_text("### C-20261205-8 · x\n\n### C-20261205-9 · y\n", encoding="utf-8")
         (d / "changes" / "20261205-120002-frag-empty-0000.md").write_text("\n", encoding="utf-8")
         notes = eg.lint(d, st)
-        self.assertIn("changes/20261205-120001-frag-two-0000.md: 2 entries in one changelog fragment; write one fragment per change", notes)
-        self.assertIn("changes/20261205-120002-frag-empty-0000.md: empty changelog fragment", notes)
+        self.assertIn("changes/20261205-120001-frag-two-0000.md: 2 entries in one fragment; write one fragment per entry", notes)
+        self.assertIn("changes/20261205-120002-frag-empty-0000.md: empty fragment", notes)
         # search: the changes kind reads the fragments, bullet-shaped ones too
         (d / "changes" / "20261205-120003-frag-bullet-0000.md").write_text("- Gmail refuses zips holding scripts now.\n", encoding="utf-8")
         js = json.loads(capture(["search", "copilot approval workaround", "--unit", str(d), "--kinds", "changes", "--json"]))
@@ -3708,6 +3708,84 @@ class ChangelogFragments(unittest.TestCase):
         capture(["changes", "new", str(d), "--body", "- Third bullet."])
         capture(["changes", "fold", str(d), "--version", "0.3.0"])
         self.assertIn("## 0.3.0 (2026-12-05)\n\n- Third bullet.\n- Second bullet.\n", cp.read_text(encoding="utf-8"))
+
+
+class LogFragments(unittest.TestCase):
+    """The same folder holds new entries of every log: the id in the heading says which (PROTOCOL.md 2)."""
+
+    setUp, tearDown, unit, new = (ChangelogFragments.setUp, ChangelogFragments.tearDown, ChangelogFragments.unit,
+                                  ChangelogFragments.new)
+
+    LESSON = "- Trigger: t\n- Hypothesis: h\n- Rule: r\n- Evidence: C-20261205-1\n- Status: active"
+
+    def add(self, d, log, title, body="led to: none"):
+        return json.loads(capture(["changes", "new", str(d), "--log", log, "--title", title, "--body", body,
+                                   "--date", "2026-12-05", "--json"]))
+
+    def test_new_numbers_each_log_past_the_log_and_its_pending_fragments(self):
+        d, st = self.unit()
+        (d / "LEARNINGS-ARCHIVE.md").write_text("### L-007 · 2026-01-01 · Retired\n", encoding="utf-8")  # keeps its id
+        self.assertEqual(self.add(d, "learnings", "First lesson", self.LESSON)["id"], "L-008")
+        self.assertEqual(self.add(d, "learnings", "Second lesson", self.LESSON)["id"], "L-009")
+        self.assertEqual(self.add(d, "research", "A finding")["id"], "R-20261205-1")
+        self.assertEqual(self.add(d, "research", "Another")["id"], "R-20261205-2")
+        self.assertEqual(self.add(d, "tests", "suite · dev · 3/3")["id"], "T-20261205-1")
+        self.assertEqual(self.new(d, "A change")["id"], "C-20261205-1")
+        logs = [r["log"] for r in json.loads(capture(["changes", "list", str(d), "--json"]))]
+        self.assertEqual(sorted(logs), ["changelog", "learnings", "learnings", "research", "research", "tests"])
+        self.assertEqual(len(eg.fragment_paths(d, st, "learnings")), 2)
+
+    def test_readers_see_a_pending_entry_of_any_log(self):
+        d, st = self.unit()
+        self.new(d, "A change")
+        self.add(d, "learnings", "Zebra crossings need a lookout", "- Trigger: t\n- Rule: r\n- Evidence: C-20261205-1")
+        self.add(d, "learnings", "Count the readers before sizing a change", self.LESSON)
+        self.add(d, "tests", "suite · dev · 2/3", "- action-1 · action · model · no file written")
+        notes = eg.lint(d, st)
+        self.assertIn("L-001: missing Hypothesis", notes)
+        self.assertNotIn("L-002: missing Hypothesis", notes)
+        self.assertIn("T-20261205-1: no 'led to:' line (L-, C-, R- ids or none)", notes)
+        self.assertFalse([p for p in eg.check_links(d, st) if "never defined" in p])  # C- is defined by its fragment
+        hits = [h["id"] for h in eg.search_corpus([("frag", d, st)], ["learnings"])]
+        self.assertEqual(sorted(h for h in hits if h != "-"), ["L-001", "L-002"])
+        self.assertNotIn("C-20261205-1", hits)  # a change is not a learning
+        st["consolidate_every"] = 1
+        self.assertEqual(eg.consolidation_due(d, st), (2, 1))  # both pending lessons count as active
+        import evergreen_worth as ew
+        self.assertEqual(ew.near_duplicates(d / "LEARNINGS.md", "zebra crossings need a lookout")[0], "MERGE L-001")
+        self.assertIn("1 of 1 failures", capture(["stall", str(d)]))  # the pending run is the latest run
+
+    def test_fold_puts_each_entry_in_its_log_and_renumbers_a_taken_id(self):
+        d, st = self.unit()
+        self.new(d, "A change")
+        self.add(d, "learnings", "Alpha lesson", self.LESSON)  # same second: the name orders them
+        self.add(d, "learnings", "Beta lesson", self.LESSON)
+        self.add(d, "research", "A finding", "source: x")
+        self.add(d, "tests", "suite · dev · 3/3")
+        lp = d / "LEARNINGS.md"  # another branch merged a lesson with the id the first fragment took
+        lp.write_text(lp.read_text(encoding="utf-8").replace("## Active\n", "## Active\n\n### L-001 · 2026-12-04 · Merged first\n" + self.LESSON + "\n", 1), encoding="utf-8")
+        out = capture(["changes", "fold", str(d), "--version", "0.2.0", "--date", "2026-12-06"])
+        self.assertIn("folded 1 fragment(s) into CHANGELOG.md under ## 0.2.0 (2026-12-06)", out)
+        self.assertIn("folded 2 fragment(s) into LEARNINGS.md", out)
+        self.assertIn("L-001 -> L-003", out)
+        self.assertEqual(eg.fragment_paths(d, st), [])
+        heads = lambda name: eg.re.findall(r"^### (\S+)", eg.strip_comments((d / name).read_text(encoding="utf-8")), flags=eg.re.M)
+        learn = (d / "LEARNINGS.md").read_text(encoding="utf-8")
+        self.assertEqual(heads("LEARNINGS.md"), ["L-002", "L-003", "L-001"])  # newest first, under Active
+        self.assertLess(learn.index("## Active"), learn.index("### L-002"))
+        self.assertIn("Alpha lesson", learn.split("### L-003")[1].split("###")[0])
+        self.assertEqual(heads("RESEARCH.md")[0], "R-20261205-1")
+        research = (d / "RESEARCH.md").read_text(encoding="utf-8")
+        self.assertLess(research.index("## Findings log"), research.index("### R-20261205-1 · 2026-12-05 · A finding"))
+        self.assertEqual(heads("TESTS.md")[0], "T-20261205-1")
+        self.assertNotIn("### L-", (d / "CHANGELOG.md").read_text(encoding="utf-8"))
+        self.assertFalse([n for n in eg.check_links(d, st) if "defined" in n and "times" in n])
+
+    def test_the_digest_files_a_fragment_under_its_own_log(self):
+        frag = b"### L-009 \xc2\xb7 2026-12-05 \xc2\xb7 A lesson\n- Rule: r\n"
+        state = b'{"files": {"changelog_fragments": "changes/"}}'
+        ch = es.compute_changes({"evergreen.json": state}, {"evergreen.json": state, "changes/20261205-1-x.md": frag})
+        self.assertEqual([(c["log"], c["entries"]) for c in ch], [("LEARNINGS.md", ["### L-009 · 2026-12-05 · A lesson"])])
 
 
 class FragmentsSync(unittest.TestCase):
