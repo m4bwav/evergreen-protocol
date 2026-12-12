@@ -3724,9 +3724,11 @@ class LogFragments(unittest.TestCase):
 
     def test_new_numbers_each_log_past_the_log_and_its_pending_fragments(self):
         d, st = self.unit()
-        (d / "LEARNINGS-ARCHIVE.md").write_text("### L-007 · 2026-01-01 · Retired\n", encoding="utf-8")  # keeps its id
-        self.assertEqual(self.add(d, "learnings", "First lesson", self.LESSON)["id"], "L-008")
-        self.assertEqual(self.add(d, "learnings", "Second lesson", self.LESSON)["id"], "L-009")
+        (d / "LEARNINGS-ARCHIVE.md").write_text("### L-20261205-1 · 2026-12-05 · Retired\n", encoding="utf-8")  # keeps its id
+        self.assertEqual(self.add(d, "learnings", "First lesson", self.LESSON)["id"], "L-20261205-2")  # dated: clashes only on one day
+        self.assertEqual(self.add(d, "learnings", "Second lesson", self.LESSON)["id"], "L-20261205-3")
+        plain = self.unit("plain", fragments=None)
+        self.assertEqual(eg.next_entry_id(*plain, "L"), "L-001")  # a log edited in place keeps the running number
         self.assertEqual(self.add(d, "research", "A finding")["id"], "R-20261205-1")
         self.assertEqual(self.add(d, "research", "Another")["id"], "R-20261205-2")
         self.assertEqual(self.add(d, "tests", "suite · dev · 3/3")["id"], "T-20261205-1")
@@ -3742,17 +3744,18 @@ class LogFragments(unittest.TestCase):
         self.add(d, "learnings", "Count the readers before sizing a change", self.LESSON)
         self.add(d, "tests", "suite · dev · 2/3", "- action-1 · action · model · no file written")
         notes = eg.lint(d, st)
-        self.assertIn("L-001: missing Hypothesis", notes)
-        self.assertNotIn("L-002: missing Hypothesis", notes)
+        self.assertIn("L-20261205-1: missing Hypothesis", notes)
+        self.assertNotIn("L-20261205-2: missing Hypothesis", notes)
         self.assertIn("T-20261205-1: no 'led to:' line (L-, C-, R- ids or none)", notes)
         self.assertFalse([p for p in eg.check_links(d, st) if "never defined" in p])  # C- is defined by its fragment
         hits = [h["id"] for h in eg.search_corpus([("frag", d, st)], ["learnings"])]
-        self.assertEqual(sorted(h for h in hits if h != "-"), ["L-001", "L-002"])
+        self.assertEqual(sorted(h for h in hits if h != "-"), ["L-20261205-1", "L-20261205-2"])
         self.assertNotIn("C-20261205-1", hits)  # a change is not a learning
         st["consolidate_every"] = 1
         self.assertEqual(eg.consolidation_due(d, st), (2, 1))  # both pending lessons count as active
         import evergreen_worth as ew
-        self.assertEqual(ew.near_duplicates(d / "LEARNINGS.md", "zebra crossings need a lookout")[0], "MERGE L-001")
+        self.assertEqual(ew.near_duplicates(d / "LEARNINGS.md", "zebra crossings need a lookout")[0], "MERGE L-20261205-1")
+        self.assertEqual(es._next_id({"L-20261205-1", "L-052"}, "L-20261205-1"), "L-20261205-2")  # the merge keeps it dated
         self.assertIn("1 of 1 failures", capture(["stall", str(d)]))  # the pending run is the latest run
 
     def test_fold_puts_each_entry_in_its_log_and_renumbers_a_taken_id(self):
@@ -3763,17 +3766,17 @@ class LogFragments(unittest.TestCase):
         self.add(d, "research", "A finding", "source: x")
         self.add(d, "tests", "suite · dev · 3/3")
         lp = d / "LEARNINGS.md"  # another branch merged a lesson with the id the first fragment took
-        lp.write_text(lp.read_text(encoding="utf-8").replace("## Active\n", "## Active\n\n### L-001 · 2026-12-04 · Merged first\n" + self.LESSON + "\n", 1), encoding="utf-8")
+        lp.write_text(lp.read_text(encoding="utf-8").replace("## Active\n", "## Active\n\n### L-20261205-1 · 2026-12-05 · Merged first\n" + self.LESSON + "\n", 1), encoding="utf-8")
         out = capture(["changes", "fold", str(d), "--version", "0.2.0", "--date", "2026-12-06"])
         self.assertIn("folded 1 fragment(s) into CHANGELOG.md under ## 0.2.0 (2026-12-06)", out)
         self.assertIn("folded 2 fragment(s) into LEARNINGS.md", out)
-        self.assertIn("L-001 -> L-003", out)
+        self.assertIn("L-20261205-1 -> L-20261205-3", out)
         self.assertEqual(eg.fragment_paths(d, st), [])
         heads = lambda name: eg.re.findall(r"^### (\S+)", eg.strip_comments((d / name).read_text(encoding="utf-8")), flags=eg.re.M)
         learn = (d / "LEARNINGS.md").read_text(encoding="utf-8")
-        self.assertEqual(heads("LEARNINGS.md"), ["L-002", "L-003", "L-001"])  # newest first, under Active
-        self.assertLess(learn.index("## Active"), learn.index("### L-002"))
-        self.assertIn("Alpha lesson", learn.split("### L-003")[1].split("###")[0])
+        self.assertEqual(heads("LEARNINGS.md"), ["L-20261205-2", "L-20261205-3", "L-20261205-1"])  # newest first, under Active
+        self.assertLess(learn.index("## Active"), learn.index("### L-20261205-2"))
+        self.assertIn("Alpha lesson", learn.split("### L-20261205-3")[1].split("###")[0])
         self.assertEqual(heads("RESEARCH.md")[0], "R-20261205-1")
         research = (d / "RESEARCH.md").read_text(encoding="utf-8")
         self.assertLess(research.index("## Findings log"), research.index("### R-20261205-1 · 2026-12-05 · A finding"))

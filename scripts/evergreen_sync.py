@@ -1083,7 +1083,7 @@ def _rstrip_blank(b: list[str]) -> list[str]:
 
 
 def _next_id(existing: set[str], eid: str) -> str:
-    if eid.startswith("L-"):
+    if eid.startswith("L-") and eid[2:].isdigit():  # a dated lesson id (L-YYYYMMDD-n) is numbered like the others
         nums = [int(x[2:]) for x in existing if x.startswith("L-") and x[2:].isdigit()]
         return f"L-{(max(nums) + 1 if nums else 1):03d}"
     prefix = eid.rsplit("-", 1)[0]  # C-20260903

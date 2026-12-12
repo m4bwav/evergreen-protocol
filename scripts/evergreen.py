@@ -820,7 +820,8 @@ def fragment_name(unit: str, title: str, when: datetime | None = None, token: st
 def next_entry_id(d: Path, st: dict, prefix: str = "T", when: date | None = None) -> str:
     """Next dated id for a log entry: <prefix>-<YYYYMMDD>-<n>, n = 1 + heads already carrying today's date.
     With fragments, an id is one past the highest number in the log and its pending fragments.
-    A learning is `L-nnn`, one past the highest in LEARNINGS.md, its archive and the pending fragments."""
+    A learning is `L-nnn`, one past the highest in LEARNINGS.md and its archive. With fragments it is dated like the
+    others (`L-YYYYMMDD-n`), so two branches take the same id only when both add a lesson on the same day."""
     fname = FRAGMENT_LOGS.get(prefix, "tests")
     p = d / ((st.get("files") or {}).get(fname) or LOG_DEFAULTS[fname])
     day = (when or today()).strftime("%Y%m%d")
@@ -828,11 +829,12 @@ def next_entry_id(d: Path, st: dict, prefix: str = "T", when: date | None = None
     frag = fragments_dir(d, st) is not None
     if frag:
         txt += "\n" + fragments_text(d, st, fname)
-    if prefix == "L":
+    if prefix == "L":  # an archived lesson keeps its id
         arch = p.with_name(p.stem + "-ARCHIVE.md")
-        txt += "\n" + (arch.read_text(encoding="utf-8", errors="replace") if arch.exists() else "")
-        nums = [int(x) for x in re.findall(r"^#{2,6}\s*L-(\d{3,7})\b", strip_comments(txt), flags=re.M)]
-        return f"L-{max(nums, default=0) + 1:03d}"
+        txt = strip_comments(txt + "\n" + (arch.read_text(encoding="utf-8", errors="replace") if arch.exists() else ""))
+        if not frag:
+            nums = [int(x) for x in re.findall(r"^#{2,6}\s*L-(\d{3,7})\b", txt, flags=re.M)]
+            return f"L-{max(nums, default=0) + 1:03d}"
     if frag:
         nums = [int(x) for x in re.findall(rf"^#{{2,6}}\s*{prefix}-{day}-(\d+)\b", txt, flags=re.M)]
         return f"{prefix}-{day}-{max(nums, default=0) + 1}"
