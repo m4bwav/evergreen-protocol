@@ -6,6 +6,7 @@
   "files": {
     "research": "RESEARCH.md",
     "changelog": "CHANGELOG.md",
+    "changelog_fragments": "changes/",
     "learnings": "LEARNINGS.md",
     "tests": "TESTS.md",
     "setup": "SETUP.md"
