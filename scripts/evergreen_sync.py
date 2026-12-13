@@ -355,7 +355,8 @@ def fragment_dirs(files: dict[str, bytes]) -> list[str]:
 
 
 def log_name(rel: str, frag_dirs: list[str] | None = None) -> str | None:
-    """The log a file belongs to: its own name for the four logs, CHANGELOG.md for a changelog fragment, else None."""
+    """The log a file belongs to: its own name for the four logs, CHANGELOG.md for a fragment (its text says which
+    log it is really for: `fragment_log_file`), else None."""
     name = Path(rel).name
     if name in LOG_FILES:
         return name
@@ -363,6 +364,11 @@ def log_name(rel: str, frag_dirs: list[str] | None = None) -> str | None:
             rel.startswith(f) and "/" not in rel[len(f):] for f in frag_dirs or []):
         return "CHANGELOG.md"
     return None
+
+
+def fragment_log_file(text: str) -> str:
+    """The log a fragment's entry is for, by the id in its heading (PROTOCOL.md section 2)."""
+    return eg.LOG_DEFAULTS[eg.fragment_log(text)]
 
 
 def fragment_heads(b: bytes) -> list[str]:
@@ -427,7 +433,7 @@ def compute_changes(base_files: dict[str, bytes], cur: dict[str, bytes]) -> list
             c["plus"], c["minus"] = plus, minus
             log = log_name(rel, frag_dirs)
             if log:
-                c["log"] = log
+                c["log"] = log if Path(rel).name in LOG_FILES else fragment_log_file(new.decode("utf-8", errors="replace"))
                 c["entries"] = new_entry_heads(base, new) if Path(rel).name in LOG_FILES else (
                     fragment_heads(new) if base is None else [])
             if Path(rel).name == "evergreen.json":
@@ -1077,7 +1083,7 @@ def _rstrip_blank(b: list[str]) -> list[str]:
 
 
 def _next_id(existing: set[str], eid: str) -> str:
-    if eid.startswith("L-"):
+    if eid.startswith("L-") and eid[2:].isdigit():  # a dated lesson id (L-YYYYMMDD-n) is numbered like the others
         nums = [int(x[2:]) for x in existing if x.startswith("L-") and x[2:].isdigit()]
         return f"L-{(max(nums) + 1 if nums else 1):03d}"
     prefix = eid.rsplit("-", 1)[0]  # C-20260903
@@ -1289,7 +1295,7 @@ def merge(source: Path, trunk: Path | None = None, dry_run: bool = False, use_gi
                                                   for k, v in (manifest.get("state") or {}).items() if isinstance(v, dict)}})
 
     def trunk_fragments(unit: str) -> str:
-        """The trunk's pending fragments of a unit, as one text, so an incoming C- id is checked against them too."""
+        """The trunk's pending fragments of a unit, as one text, so an incoming id is checked against them too."""
         out = ""
         for f in frag_dirs:
             if unit_of(f) == unit:
@@ -1299,18 +1305,20 @@ def merge(source: Path, trunk: Path | None = None, dry_run: bool = False, use_gi
         return out
 
     renamed_by_unit: dict[str, dict[str, str]] = {}
-    c_entries: dict[str, list] = {}  # incoming C- entries per unit: CHANGELOG.md hunks and new fragments, planned together
+    c_entries: dict[tuple, list] = {}  # incoming entries per unit and log: CHANGELOG.md hunks and new fragments, planned together
     for fp in files:  # a log created on both sides (test-init here and there) is planned like a modified one
         name = Path(fp.path).name
         if name == "CHANGELOG.md" and fp.status in ("modified", "added") and (trunk / fp.path).exists():
-            c_entries.setdefault(unit_of(fp.path), []).extend(entries_from_hunks(fp))
+            c_entries.setdefault((unit_of(fp.path), name), []).extend(entries_from_hunks(fp))
         elif log_name(fp.path, frag_dirs) == "CHANGELOG.md" and name != "CHANGELOG.md" and fp.status == "added":
-            c_entries.setdefault(unit_of(fp.path), []).extend(entries_from_hunks(fp))
+            ents = entries_from_hunks(fp)  # a fragment is checked against the log its id names
+            log = eg.LOG_DEFAULTS[eg.FRAGMENT_LOGS[ents[0][0][0]]] if ents else name
+            c_entries.setdefault((unit_of(fp.path), log), []).extend(ents)
         elif name in LOG_FILES and fp.status in ("modified", "added") and (trunk / fp.path).exists():
             ttxt = (trunk / fp.path).read_text(encoding="utf-8", errors="replace")
             renamed_by_unit.setdefault(unit_of(fp.path), {}).update(plan_renames(ttxt, entries_from_hunks(fp)))
-    for unit, entries in c_entries.items():
-        cl = trunk / ("CHANGELOG.md" if unit == "." else f"{unit}/CHANGELOG.md")
+    for (unit, log), entries in c_entries.items():
+        cl = trunk / (log if unit == "." else f"{unit}/{log}")
         ttxt = (cl.read_text(encoding="utf-8", errors="replace") if cl.exists() else "") + "\n" + trunk_fragments(unit)
         renamed_by_unit.setdefault(unit, {}).update(plan_renames(ttxt, entries))
     for unit, renamed in renamed_by_unit.items():

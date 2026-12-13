@@ -49,6 +49,8 @@ Trigger and Hypothesis are required; give Evidence whenever there is any. When t
 
 If the learning proves a claim in the unit's main file wrong: fix the main file now (delta edit), log a `C-` entry `because: L-<id>` (a fragment, `EG changes new`, when the unit sets `files.changelog_fragments`; PROTOCOL.md §2), and `EG flag <unit> --contradiction "<why>"` so the next refresh re-verifies the neighborhood.
 
+When the unit sets `files.changelog_fragments`, a new lesson is a fragment too: `EG changes new <unit> --log learnings --title "<lesson>" --body "- Trigger: ..."` gives it a dated id (`L-YYYYMMDD-n`) and leaves `LEARNINGS.md` alone. An update to a lesson that exists (a counter, a sharper rule, a retirement) is still an edit in `LEARNINGS.md`.
+
 ## Step 4: mirror a pointer
 
 Where the agent has native memory (Claude auto-memory `MEMORY.md`, Codex memories, Cursor memories, Gemini `/memory add`), add one line pointing at the entry: `- <lesson> → <path>/LEARNINGS.md L-012`. Pointer only; one canonical location per fact. Skip if no native memory exists here.
