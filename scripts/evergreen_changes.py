@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evergreen as eg  # noqa: E402
 
 HEAD_RE = re.compile(r"^(#{2,6}\s*)((?:C|R|T|L)-\d{8}-\d+|L-\d{3,7})\b", re.M)
+RUNNING_RE = re.compile(r"L-\d{3,7}")  # a lesson id of a log edited in place
 LOG_PREFIX = {v: k for k, v in eg.FRAGMENT_LOGS.items()}
 SECTIONS = {"learnings": "## Active", "research": "## Findings log", "tests": "## Runs"}  # where a log's entries start
 TITLES = {"changelog": "Changelog", "learnings": "Learnings", "research": "Research", "tests": "Tests"}
@@ -136,8 +137,9 @@ def insertion_index(lines: list[str]) -> int:
 
 def next_free(eid: str, reserved: set[str]) -> str:
     """The next id after every one of its series in `reserved`: `L-nnn`, or the dated ids of one prefix and day."""
-    if re.fullmatch(r"L-\d{3,7}", eid):
-        return f"L-{max(int(x[2:]) for x in reserved | {eid} if re.fullmatch(r'L-\d{3,7}', x)) + 1:03d}"
+    if RUNNING_RE.fullmatch(eid):
+        top = max(int(x[2:]) for x in reserved | {eid} if RUNNING_RE.fullmatch(x))
+        return f"L-{top + 1:03d}"
     stem = eid.rsplit("-", 1)[0] + "-"
     return stem + str(max([int(x[len(stem):]) for x in reserved if x.startswith(stem)] + [0]) + 1)
 
