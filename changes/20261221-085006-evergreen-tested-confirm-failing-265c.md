@@ -1,0 +1,5 @@
+### C-20261221-3 · 2026-12-21 · tested --confirm-failing: a rerun tells a fragile case from a broken one and a real repair from a lucky pass
+because: R-20261221-3, T-20261221-3
+files: scripts/evergreen.py (tested_gate confirm, cmd_tested, --confirm-failing), scripts/test_evergreen.py, skills/evergreen-tune/SKILL.md (Step 6), protocol/TESTING.md (section 5, step 6)
+One run of an unchanged skill flips some cases (3 to 10% in arXiv 2611.39847), and the gate rejected an edit on any single newly failing case. tested --target now takes --confirm-failing, the failing ids of one rerun of the target and the newly failing cases (empty when all passed): a case that failed only once prints FRAGILE and is not counted as broken, and a target that passed once and failed on the rerun is TARGET FRAGILE (exit 3, state unchanged). Without the flag the verdicts are as before, and a REGRESSED run adds a CONFIRM line saying which cases to rerun. Trade-off: a truly broken case that passes the rerun by chance now gets through, at the noise rate.
+verified: T-20261221-3

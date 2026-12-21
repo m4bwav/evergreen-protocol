@@ -1344,6 +1344,52 @@ class Scaffold(unittest.TestCase):
         self.assertNotIn("REGRESSED", out)
         self.assertEqual(eg.load_state(d)[1]["tests"]["failing"], ["c5"])
 
+    def test_tested_confirm_failing_tells_fragile_from_broken(self):
+        """arXiv:2611.39847: one run flips 3 to 10% of cases, so a rerun decides what broke and what was fixed."""
+        g = eg.tested_gate
+        self.assertIn("CONFIRM: one run flips", "\n".join(g(["c3"], ["c1"], set(), "c3")[1]))   # no rerun: hint
+        verdict, lines = g(["c3"], ["c1"], set(), "c3", confirm=[])            # c1 passed on the rerun: fragile
+        self.assertEqual(verdict, "ACCEPT", lines)
+        self.assertIn("ACCEPT: fixed c3 (target confirmed on the rerun)", lines)
+        self.assertTrue(any(x.startswith("FRAGILE: c1 failed once") for x in lines), lines)
+        verdict, lines = g(["c3"], ["c1", "c2"], {"c2"}, "c3", confirm=["c2"])  # c2 failed twice: broken
+        self.assertEqual(verdict, "REGRESSED")
+        self.assertEqual(lines[0], "REGRESSED: c2 (holdout)")
+        self.assertTrue(any(x.startswith("FRAGILE: c1") for x in lines))
+        self.assertTrue(any(x.startswith("SCOPED RETRY: target c3 passes and 1 case(s)") for x in lines))
+        self.assertFalse(any(x.startswith("CONFIRM") for x in lines))
+        self.assertEqual(g(["c3"], [], set(), "c3", confirm=["c3"])[0], "TARGET FRAGILE")   # false repair
+        self.assertEqual(g(["c3"], ["c3"], set(), "c3", confirm=[])[0], "TARGET STILL FAILING")
+        # duplicates, and ids outside the rerun set (an old failure, a case that passed run 1) change nothing
+        self.assertEqual(g(["c3", "c4"], ["c4"], set(), "c3", confirm=["c4", "c4", "c9"])[0], "ACCEPT")
+        self.assertEqual(g(None, [], set(), "c3", confirm=[])[0], "ACCEPT")   # no previous run
+        d = Path(self.tmp.name) / "confirm"
+        eg.main(["init", str(d), "--name", "confirm", "--topic", "t", "--tier", "moderate", "--standalone", "--last-checked", "2026-09-01"])
+        (d / "evals").mkdir(exist_ok=True)
+        (d / "evals" / "evals.json").write_text(json.dumps({"evals": [{"id": f"c{i}", "kind": "action", "prompt": "p"} for i in range(1, 5)]}), encoding="utf-8")
+        capture(["tested", str(d), "--passed", "3", "--failed", "1", "--failing", "c3", "--no-notify"])
+
+        def run(*extra):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    eg.main(["tested", str(d), "--no-notify", *extra])
+                    return 0, buf.getvalue()
+                except SystemExit as e:
+                    return e.code, buf.getvalue() + str(e.code)
+
+        code, out = run("--passed", "3", "--failed", "1", "--failing", "c1", "--target", "c3", "--confirm-failing", " c3 , ")
+        self.assertEqual(code, 3, out)
+        self.assertIn("FRAGILE: c1", out)
+        self.assertIn("TARGET FRAGILE: c3", out)
+        self.assertEqual(eg.load_state(d)[1]["tests"]["failing"], ["c3"])   # rejected: state unchanged
+        code, out = run("--passed", "4", "--failed", "0", "--confirm-failing", "")
+        self.assertIn("--confirm-failing goes with --target", out)
+        code, out = run("--passed", "3", "--failed", "1", "--failing", "c1", "--target", "c3", "--confirm-failing", "")
+        self.assertEqual(code, 0, out)
+        self.assertIn("ACCEPT: fixed c3 (target confirmed on the rerun)", out)
+        self.assertEqual(eg.load_state(d)[1]["tests"]["failing"], ["c1"])   # the fragile case stays listed
+
     def test_tested_compress_from_keeps_cases_and_needs_a_saving(self):
         """arXiv:2611.19823: a compress pass starts from a recorded run, loses no case and saves 5% or more."""
         root = Path(self.tmp.name) / "compress"
