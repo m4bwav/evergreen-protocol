@@ -8,6 +8,7 @@
 # harvestwright: as-predict-intervals https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04 (tested --predict)
 # harvestwright: 2611.19823 https://arxiv.org/abs/2611.19823 tier - 2026-12-21 (tested --compress-from)
 # harvestwright: paper 2611.23476 https://arxiv.org/abs/2611.23476 tier - 2026-12-21 (tested --target SCOPED RETRY)
+# harvestwright: paper 2611.39847 https://arxiv.org/abs/2611.39847 tier - 2026-12-21 (tested --confirm-failing)
 """evergreen.py - state and scheduling helper for the Evergreen Protocol.
 
 Pure standard library. Every command fails soft (prints a note, exits 0) so
@@ -2475,29 +2476,46 @@ def holdout_ids(d: Path) -> set[str]:
 SCOPED_RETRY_MAX = 3  # GUARD (arXiv:2611.23476) tries one in-round repair for 1 to 3 isolated regressions
 
 
-def tested_gate(prev, now, holdout, target):
+def tested_gate(prev, now, holdout, target, confirm=None):
     """Regression and tie gate for a tune edit (arXiv:2610.35434: reject ties, keep only edits that fix the target
     without breaking anything). prev is the failing list of the previous run, or None when there was none.
-    Returns (verdict, lines): verdict is ACCEPT, REGRESSED or TARGET STILL FAILING. A REGRESSED edit that fixed its
-    target and broke 1 to SCOPED_RETRY_MAX cases also gets a SCOPED RETRY line: GUARD (arXiv:2611.23476) repairs
-    such an edit once by restating the new rule with an explicit when-condition before rejecting it. The verdict
-    stays REGRESSED; the retry is a new edit that must pass this gate on its own."""
+    Returns (verdict, lines): verdict is ACCEPT, REGRESSED, TARGET STILL FAILING or TARGET FRAGILE. A REGRESSED edit
+    that fixed its target and broke 1 to SCOPED_RETRY_MAX cases also gets a SCOPED RETRY line: GUARD
+    (arXiv:2611.23476) repairs such an edit once by restating the new rule with an explicit when-condition before
+    rejecting it. The verdict stays REGRESSED; the retry is a new edit that must pass this gate on its own.
+    confirm is the failing list of one rerun of the same version over the target and the newly failing cases (None:
+    no rerun). Re-scoring an unchanged version flips 3 to 10% of cases (arXiv:2611.39847), so with a rerun a case
+    counts as broken only when it failed both times (one failure is FRAGILE, not a regression) and the target counts
+    as fixed only when it passed both times (else TARGET FRAGILE, a false repair)."""
     now_set = set(now)
     newly = sorted(now_set - set(prev or []))
     fixed = sorted(set(prev or []) - now_set)
+    fragile = []
+    if confirm is not None and prev is not None:
+        conf = set(confirm)
+        fragile = [i for i in newly if i not in conf]
+        newly = [i for i in newly if i in conf]
+    fragile_line = ([f"FRAGILE: {', '.join(fragile)} failed once and passed on the rerun; not counted as broken, "
+                     "treat as flaky (evergreen-tune Step 3)"] if fragile else [])
     if prev is not None and newly:
         tagged = [f"{i} (holdout)" if i in holdout else i for i in newly]
-        lines = [f"REGRESSED: {', '.join(tagged)}"]
+        lines = [f"REGRESSED: {', '.join(tagged)}"] + fragile_line
         if target not in now_set and len(newly) <= SCOPED_RETRY_MAX:
             lines.append(f"SCOPED RETRY: target {target} passes and {len(newly)} case(s) broke; one retry allowed: restate "
                          f"the new rule with a when-condition naming {target}'s situation, rerun {target} and "
                          f"{', '.join(newly)}, keep it only if this gate accepts, else undo")
+        if confirm is None:
+            lines.append(f"CONFIRM: one run flips 3 to 10% of cases (arXiv:2611.39847); before undoing, rerun {target} and "
+                         f"{', '.join(newly)} once and pass their failures as --confirm-failing (empty when all passed)")
         return "REGRESSED", lines
     if target in now_set:
         return "TARGET STILL FAILING", [f"TARGET STILL FAILING: {target}"]
+    if confirm is not None and target in set(confirm):
+        return "TARGET FRAGILE", fragile_line + [f"TARGET FRAGILE: {target} passed once and failed on the rerun; not a repair"]
     if prev is None:
         return "ACCEPT", [f"ACCEPT: no previous run to compare; target {target} passes"]
-    return "ACCEPT", [f"ACCEPT: fixed {', '.join(fixed) or 'none'}"]
+    sure = " (target confirmed on the rerun)" if confirm is not None else ""
+    return "ACCEPT", [f"ACCEPT: fixed {', '.join(fixed) or 'none'}{sure}"] + fragile_line
 
 
 COMPRESS_MIN_SAVING = 0.05  # EfficientSkill (arXiv:2611.19823) commits a compress edit only at 5% fewer tokens or more
@@ -2594,9 +2612,13 @@ def cmd_tested(a):
             print(f"{st['name']}: compress rejected, state unchanged; restore the SKILL.md of {rev} or cut more (exit 3)")
             sys.exit(3)
         t["prev_failing"] = prev
+    confirm_raw = getattr(a, "confirm_failing", None)
+    if confirm_raw is not None and not getattr(a, "target", None):
+        raise SystemExit("--confirm-failing goes with --target: it is the rerun of the target and the newly failing cases")
+    confirm = None if confirm_raw is None else [x.strip() for x in confirm_raw.split(",") if x.strip()]
     if getattr(a, "target", None):
         prev = list(t.get("failing") or []) if t.get("last_run") else None
-        verdict, lines = tested_gate(prev, failing, holdout_ids(d), a.target)
+        verdict, lines = tested_gate(prev, failing, holdout_ids(d), a.target, confirm)
         for line in lines:
             print(line)
         if verdict != "ACCEPT":
@@ -3416,6 +3438,10 @@ def main(argv=None):
     s.add_argument("--note"); s.add_argument("--no-notify", action="store_true", help="do not publish (git push / PR, or the update email) afterwards")
     s.add_argument("--target", help="the case a tune edit set out to fix: gate the run against the previous failing list "
                    "and the holdout cases; prints REGRESSED, TARGET STILL FAILING or ACCEPT, exit 3 and state unchanged on reject")
+    s.add_argument("--confirm-failing", metavar="IDS", help="with --target: the failing ids of one rerun of the target and "
+                   "the newly failing cases (empty string when all passed); a case counts as broken only when it failed "
+                   "both runs (else FRAGILE) and the target as fixed only when it passed both (else TARGET FRAGILE, exit 3); "
+                   "arXiv:2611.39847")
     s.add_argument("--predict", help="the passed count written down before the run, LO-HI or N: prints PREDICTION HIT or MISS "
                    "(with how far to re-centre and widen the next one) and counts hits and misses in tests.predictions")
     s.add_argument("--compress-from", metavar="REV", help="a compress pass after the fixes passed (arXiv:2611.19823): "
