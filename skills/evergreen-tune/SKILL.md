@@ -5,6 +5,7 @@ description: "Fix a skill that failed a test or in use (did not trigger, describ
 <!-- harvestwright: as-stall-buckets https://github.com/anthropics/skills/tree/6e83444/skills/claude-api/shared/evals/eval-hillclimb.md tier A 2026-12-04 (stall) -->
 <!-- harvestwright: as-predict-intervals https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04 (predict before re-run) -->
 <!-- harvestwright: 2611.19823 https://arxiv.org/abs/2611.19823 tier - 2026-12-21 (compress pass) -->
+<!-- harvestwright: paper 2611.23476 https://arxiv.org/abs/2611.23476 tier - 2026-12-21 (scoped retry) -->
 
 # Evergreen tune
 
@@ -72,7 +73,7 @@ EG tested <unit> --passed N --failed M [--failing ids] --target <case-id> --pred
 
 `PREDICTION MISS` says how far off the range was: write in the `T-` entry which assumption broke, and centre the next iteration's range on the result, wider by the miss. A falsifier that fired ends that line of edits.
 
-The gate compares the new failing list with the previous run's and with the holdout ids in evals/evals.json. `REGRESSED: <ids>` (holdout cases tagged `(holdout)`) means the edit broke a case that passed, or fit the cases you read; `TARGET STILL FAILING` means the edit tied and fixed nothing. Either one exits 3 and leaves the state alone: undo the edit and try a more general one. `ACCEPT: fixed <ids>` records the run (the previous list kept as `tests.prev_failing`). Without `--target`, `tested` records the run with no gate.
+The gate compares the new failing list with the previous run's and with the holdout ids in evals/evals.json. `REGRESSED: <ids>` (holdout cases tagged `(holdout)`) means the edit broke a case that passed, or fit the cases you read; `TARGET STILL FAILING` means the edit tied and fixed nothing. Either one exits 3 and leaves the state alone. When the target now passes and only 1 to 3 cases broke, the gate adds `SCOPED RETRY`: make one retry before reverting, restating the new rule with an explicit when-condition naming the target case's situation ("when the user asks X, ..."), rerun the target and the broken cases, and keep it only if the gate then accepts (GUARD, arXiv:2611.23476). Otherwise, and after that one retry, undo the edit and try a more general one. `ACCEPT: fixed <ids>` records the run (the previous list kept as `tests.prev_failing`). Without `--target`, `tested` records the run with no gate.
 
 Write the `T-` entry in TESTS.md (a fragment, `EG changes new <unit> --log tests`, when the unit sets `files.changelog_fragments`) with `led to: L-..., C-..., R-...`; log the `C-` entry in CHANGELOG.md, or as a fragment when the unit sets `files.changelog_fragments` (`EG changes new`, PROTOCOL.md §2), with `because: T-..., L-...` (and `R-...` when Step 4 ran); back-fill `applied:` on any finding. When the run is clean, `failing` is cleared by `tested`; `EG flag <unit> --clear-failing <id>` clears one by hand.
 
