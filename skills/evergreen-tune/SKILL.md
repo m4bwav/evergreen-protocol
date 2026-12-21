@@ -4,6 +4,7 @@ description: "Fix a skill that failed a test or in use (did not trigger, describ
 ---
 <!-- harvestwright: as-stall-buckets https://github.com/anthropics/skills/tree/6e83444/skills/claude-api/shared/evals/eval-hillclimb.md tier A 2026-12-04 (stall) -->
 <!-- harvestwright: as-predict-intervals https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04 (predict before re-run) -->
+<!-- harvestwright: 2611.19823 https://arxiv.org/abs/2611.19823 tier - 2026-12-21 (compress pass) -->
 
 # Evergreen tune
 
@@ -75,7 +76,7 @@ The gate compares the new failing list with the previous run's and with the hold
 
 Write the `T-` entry in TESTS.md (a fragment, `EG changes new <unit> --log tests`, when the unit sets `files.changelog_fragments`) with `led to: L-..., C-..., R-...`; log the `C-` entry in CHANGELOG.md, or as a fragment when the unit sets `files.changelog_fragments` (`EG changes new`, PROTOCOL.md §2), with `because: T-..., L-...` (and `R-...` when Step 4 ran); back-fill `applied:` on any finding. When the run is clean, `failing` is cleared by `tested`; `EG flag <unit> --clear-failing <id>` clears one by hand.
 
-After a clean run, `EG worth <skill> --against HEAD` (TESTING.md §8): a fix that passes by adding mostly general text is worth a second, shorter try. A baseline that keeps winning is the `evergreen-worth` CUT case: recommend retiring, do not keep tuning.
+After a clean run, `EG worth <skill> --against HEAD` (TESTING.md §8): a fix that passes by adding mostly general text is worth a second, shorter try. Make the shorter try its own pass, after the fixes are on record and never in place of one: cut the rules the suite does not need and move repeated code into `scripts/`, then record the suite run with `EG tested <unit> ... --compress-from <rev of the accepted version>`. It refuses (exit 3) a run with no recorded run to start from, one that loses a case that passed, or one that saves under 5% of the SKILL.md tokens (TESTING.md §5, step 9). A baseline that keeps winning is the `evergreen-worth` CUT case: recommend retiring, do not keep tuning.
 
 Still failing: next iteration from Step 2 with the new evidence. When two runs in a row fixed nothing, or a case has failed in two runs, stop editing content and run `EG stall <unit>`: it reads TESTS.md and buckets every remaining failure as artifact gap, grader, infra, structural (the same case keeps failing) or variance, with what each needs. Only artifact gaps get another content edit. A grader fix means re-grading the earlier runs from stored outputs; if that changes which version is best, start again from the baseline. Many small independent artifact gaps may go in one breadth edit. A failure no bucket fits suggests the skill is not the bottleneck: say so. After the third, stop and put the call (retire, delegate or keep tuning) on an askwright page when askwright is installed, else ask in the report.
 

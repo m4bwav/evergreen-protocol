@@ -6,6 +6,7 @@
 # harvestwright: as-stream-trigger-detect https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/scripts/run_eval.py tier A 2026-12-04 (trigger-probe)
 # harvestwright: as-stall-buckets https://github.com/anthropics/skills/tree/6e83444/skills/claude-api/shared/evals/eval-hillclimb.md tier A 2026-12-04 (stall)
 # harvestwright: as-predict-intervals https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04 (tested --predict)
+# harvestwright: 2611.19823 https://arxiv.org/abs/2611.19823 tier - 2026-12-21 (tested --compress-from)
 """evergreen.py - state and scheduling helper for the Evergreen Protocol.
 
 Pure standard library. Every command fails soft (prints a note, exits 0) so
@@ -30,6 +31,7 @@ Commands
                 [--source PATH] [--last-checked DATE]   scaffold + state
   test-init <unit>                  add TESTS.md, evals/evals.json and the tests block to an existing skill or plugin
   tested  <unit> --passed N --failed N [--failing id,id] [--harness H] [--env E] [--note ..] [--target id]  (gate: exit 3 on regression or tie)
+          [--compress-from REV]   a compress pass: exit 3 on a lost case or under 5% fewer SKILL.md tokens than REV
                                     record a suite run; prints the next T- id for TESTS.md
   failed  <unit> --case ID --class CLASS [--note ..]   record a failure seen in use; says whether research is due first
   eval-export <unit> [--out DIR] [--force]   write `claude plugin eval` case folders from evals/evals.json
@@ -2486,6 +2488,56 @@ def tested_gate(prev, now, holdout, target):
     return "ACCEPT", [f"ACCEPT: fixed {', '.join(fixed) or 'none'}"]
 
 
+COMPRESS_MIN_SAVING = 0.05  # EfficientSkill (arXiv:2611.19823) commits a compress edit only at 5% fewer tokens or more
+
+
+def unit_skill_tokens(d: Path, rev: str | None = None) -> tuple[int, int] | None:
+    """Estimated tokens and count of the SKILL.md files a unit loads (its own SKILL.md and every
+    skills/<name>/SKILL.md under it), in the working tree or at a git revision; None when the revision cannot be read.
+    Line endings are normalised so a CRLF checkout and the LF blob in git count the same."""
+    import evergreen_worth as ew
+
+    def tok(text: str) -> int:
+        return ew.est_tokens(text.replace("\r\n", "\n"))
+
+    if rev is None:
+        files = [f for f in [d / "SKILL.md"] if f.is_file()] + sorted(d.glob("skills/*/SKILL.md"))
+        return sum(tok(f.read_text(encoding="utf-8", errors="replace")) for f in files), len(files)
+    top = git(["rev-parse", "--show-toplevel"], d)
+    if not top or git(["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], d) is None:
+        return None
+    rel = d.resolve().relative_to(Path(top).resolve()).as_posix()
+    pre = "" if rel == "." else rel + "/"
+    names = (git(["ls-tree", "-r", "--name-only", rev, "--", pre or "."], Path(top)) or "").splitlines()
+    picked = [n for n in names if re.fullmatch(re.escape(pre) + r"(skills/[^/]+/)?SKILL\.md", n)]
+    total = 0
+    for n in picked:
+        r = subprocess.run(["git", "show", f"{rev}:{n}"], cwd=top, capture_output=True, timeout=20)
+        if r.returncode != 0:
+            return None
+        total += tok(r.stdout.decode("utf-8", errors="replace"))
+    return total, len(picked)
+
+
+def compress_gate(prev, now, holdout, before: int, after: int):
+    """Gate for a compress pass, the second phase of EfficientSkill (arXiv:2611.19823): start from a version whose
+    suite run is on record, keep every case that passed, and cut the SKILL.md tokens by COMPRESS_MIN_SAVING or more.
+    Pruning before the skill works lost most of its accuracy in the paper, so no recorded run means no compress.
+    Returns (verdict, lines): verdict is ACCEPT, NO ANCHOR, REGRESSED or NOT SHORTER."""
+    if prev is None:
+        return "NO ANCHOR", ["NO ANCHOR: record the suite run of the version being compressed first (tested without "
+                             "--compress-from); compress only a skill whose fixes have passed"]
+    newly = sorted(set(now) - set(prev))
+    if newly:
+        tagged = [f"{i} (holdout)" if i in holdout else i for i in newly]
+        return "REGRESSED", [f"REGRESSED: {', '.join(tagged)}"]
+    change = (after - before) / before if before else 0.0
+    sizes = f"SKILL.md about {before:,} to {after:,} tokens ({100 * change:+.1f}%)"
+    if -change < COMPRESS_MIN_SAVING:
+        return "NOT SHORTER", [f"NOT SHORTER: {sizes}; a compress pass must save {int(100 * COMPRESS_MIN_SAVING)}% or more"]
+    return "ACCEPT", [f"ACCEPT: compressed, {sizes}, no case lost"]
+
+
 def prediction_check(spec, passed):
     """Compare a pass count with the range written before the run ('LO-HI' or 'N'); after
     anthropics/skills claude-api cost-hillclimb.md, Measurement discipline (Apache-2.0, idea only).
@@ -2514,6 +2566,22 @@ def cmd_tested(a):
     if getattr(a, "predict", None):
         hit, line = prediction_check(a.predict, passed)
         print(line)
+    rev = getattr(a, "compress_from", None)
+    if rev is not None and getattr(a, "target", None):
+        raise SystemExit("--target and --compress-from do not go together: a compress pass fixes nothing, it keeps "
+                         "every case and shrinks the skill")
+    if rev is not None:
+        prev = list(t.get("failing") or []) if t.get("last_run") else None
+        old = unit_skill_tokens(d, rev) if rev.strip() else None
+        if old is None:
+            raise SystemExit(f"--compress-from: cannot read revision {rev!r} (is {d} in a git clone?)")
+        verdict, lines = compress_gate(prev, failing, holdout_ids(d), old[0], unit_skill_tokens(d)[0])
+        for line in lines:
+            print(line)
+        if verdict != "ACCEPT":
+            print(f"{st['name']}: compress rejected, state unchanged; restore the SKILL.md of {rev} or cut more (exit 3)")
+            sys.exit(3)
+        t["prev_failing"] = prev
     if getattr(a, "target", None):
         prev = list(t.get("failing") or []) if t.get("last_run") else None
         verdict, lines = tested_gate(prev, failing, holdout_ids(d), a.target)
@@ -3336,6 +3404,9 @@ def main(argv=None):
                    "and the holdout cases; prints REGRESSED, TARGET STILL FAILING or ACCEPT, exit 3 and state unchanged on reject")
     s.add_argument("--predict", help="the passed count written down before the run, LO-HI or N: prints PREDICTION HIT or MISS "
                    "(with how far to re-centre and widen the next one) and counts hits and misses in tests.predictions")
+    s.add_argument("--compress-from", metavar="REV", help="a compress pass after the fixes passed (arXiv:2611.19823): "
+                   "prints NO ANCHOR, REGRESSED, NOT SHORTER (under 5%% fewer SKILL.md tokens than REV) or ACCEPT, "
+                   "exit 3 and state unchanged on reject")
     s.set_defaults(fn=cmd_tested)
     s = sp.add_parser("judge-sample", parents=[common], help="a random sample of llm grader verdicts to label by hand, the verdicts in a key file beside it")
     s.add_argument("results", nargs="+", help="aggregate-result.json files or folders holding them"); s.add_argument("--out", required=True)
