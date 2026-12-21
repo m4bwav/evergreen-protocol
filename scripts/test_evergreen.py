@@ -3372,6 +3372,18 @@ class DiscoverWorktrees(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in eg.discover([root])), ["clone", "sub"])
             self.assertEqual([p.name for p in eg.discover([root / "wt"])], ["wt"])  # started inside one, it is what you asked for
 
+    def test_discover_skips_files_that_are_not_units(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            for rel, body in (("good", '{"name": "good", "files": {}}'),
+                              ("results", '{"unit": "x", "files": 5}'),
+                              ("broken", '{"name": '),
+                              ("good/evals/fixtures/frozen", '{"name": "frozen", "files": {}}')):
+                (root / rel).mkdir(parents=True, exist_ok=True)
+                (root / rel / "evergreen.json").write_text(body, encoding="utf-8")
+            with unittest.mock.patch.object(eg, "load_registry", return_value={"units": []}):
+                self.assertEqual(sorted(p.name for p in eg.discover([root])), ["broken", "good"])
+
 
 
 import argparse  # noqa: E402

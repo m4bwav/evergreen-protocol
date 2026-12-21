@@ -943,6 +943,16 @@ def is_linked_worktree(d: Path) -> bool:
     return text.startswith("gitdir:") and "/worktrees/" in text.replace("\\", "/")
 
 
+def looks_like_unit(f: Path) -> bool:
+    """False for another tool's output that happens to be called evergreen.json: one such file (`files` was a count)
+    ended the whole audit. A file that does not parse stays in, so the audit reports the broken unit."""
+    try:
+        st = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return True
+    return isinstance(st, dict) and isinstance(st.get("files") or {}, dict)
+
+
 def discover(roots: list[Path], max_depth: int = 4) -> list[Path]:
     found: dict[str, Path] = {}
     for u in load_registry().get("units", []):
@@ -961,9 +971,11 @@ def discover(roots: list[Path], max_depth: int = 4) -> list[Path]:
                 dirnames[:] = []
                 continue
             dirnames[:] = [x for x in dirnames if (x not in skip and not x.startswith(".")) or x in (".claude", ".agents")]
+            if Path(dirpath).name == "evals":
+                dirnames[:] = [x for x in dirnames if x != "fixtures"]  # eval fixtures carry frozen due dates and were queued for refresh
             if len(Path(dirpath).parts) - base_depth >= max_depth:
                 dirnames[:] = []
-            if "evergreen.json" in filenames:
+            if "evergreen.json" in filenames and looks_like_unit(Path(dirpath) / "evergreen.json"):
                 p = Path(dirpath)
                 found.setdefault(str(p.resolve()), p)
     return list(found.values())
