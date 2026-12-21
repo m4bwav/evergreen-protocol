@@ -1334,6 +1334,82 @@ class Scaffold(unittest.TestCase):
         self.assertNotIn("REGRESSED", out)
         self.assertEqual(eg.load_state(d)[1]["tests"]["failing"], ["c5"])
 
+    def test_tested_compress_from_keeps_cases_and_needs_a_saving(self):
+        """arXiv:2611.19823: a compress pass starts from a recorded run, loses no case and saves 5% or more."""
+        root = Path(self.tmp.name) / "compress"
+        root.mkdir()
+
+        def g(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=str(root), check=True,
+                           capture_output=True)
+
+        def run_(*extra):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    eg.main(["tested", str(d), "--no-notify", *extra])
+                    code = 0
+                except SystemExit as e:
+                    code = e.code
+            return code, buf.getvalue()
+
+        g("init", "-q", "-b", "main")
+        d = root / "plug"
+        eg.main(["init", str(d), "--name", "plug", "--topic", "t", "--kind", "plugin", "--tier", "moderate", "--standalone",
+                 "--last-checked", "2026-09-01"])
+        (d / "evals").mkdir(exist_ok=True)
+        (d / "evals" / "evals.json").write_text(json.dumps({"evals": [{"id": f"c{i}", "kind": "action", "prompt": "p"} for i in range(1, 4)]
+                                                          + [{"id": "c4", "kind": "outcome", "prompt": "p", "holdout": True}]}), encoding="utf-8")
+        rules = "".join(f"- Rule {i}: when case {i} fails, check the output file before reporting.\n" for i in range(40))
+        for name in ("a", "b"):
+            (d / "skills" / name).mkdir(parents=True)
+            (d / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: d\n---\n{rules}", encoding="utf-8")
+        g("add", "-A")
+        g("commit", "-q", "-m", "anchor")
+        before = eg.unit_skill_tokens(d)[0]
+        self.assertEqual(eg.unit_skill_tokens(d, "HEAD"), eg.unit_skill_tokens(d))   # same text, same count
+        self.assertEqual(eg.unit_skill_tokens(d)[1], 3)   # the plugin's own SKILL.md and skills/a, skills/b
+        self.assertIsNone(eg.unit_skill_tokens(d, "no-such-rev"))
+        # no run on record: nothing to compress from
+        code, out = run_("--passed", "4", "--compress-from", "HEAD")
+        self.assertEqual((code, "NO ANCHOR" in out), (3, True), out)
+        self.assertNotIn("last_run", {k: v for k, v in eg.load_state(d)[1]["tests"].items() if v})
+        capture(["tested", str(d), "--passed", "3", "--failed", "1", "--failing", "c3", "--no-notify"])   # the anchor run
+        state = eg.load_state(d)[1]["tests"]
+        # a reshuffle that saves almost nothing, written with CRLF endings: NOT SHORTER, state unchanged
+        (d / "skills" / "a" / "SKILL.md").write_bytes(f"---\nname: a\ndescription: d\n---\n{rules}".replace("\n", "\r\n")
+                                                      .encode("utf-8")[:-60])
+        code, out = run_("--passed", "3", "--failed", "1", "--failing", "c3", "--compress-from", "HEAD")
+        self.assertEqual((code, "NOT SHORTER" in out), (3, True), out)
+        self.assertEqual(eg.load_state(d)[1]["tests"], state)
+        # a real cut that loses the holdout case: REGRESSED
+        (d / "skills" / "a" / "SKILL.md").write_text("---\nname: a\ndescription: d\n---\n- Check the output file.\n", encoding="utf-8")
+        code, out = run_("--passed", "2", "--failed", "2", "--failing", "c3,c4", "--compress-from", "HEAD")
+        self.assertEqual((code, "REGRESSED: c4 (holdout)" in out), (3, True), out)
+        self.assertEqual(eg.load_state(d)[1]["tests"], state)
+        # the same cut with every case kept (c3 failed before too): ACCEPT, recorded
+        code, out = run_("--passed", "3", "--failed", "1", "--failing", "c3", "--compress-from", "HEAD")
+        self.assertEqual(code, 0, out)
+        self.assertIn("ACCEPT: compressed", out)
+        self.assertLess(eg.unit_skill_tokens(d)[0], 0.95 * before)
+        t = eg.load_state(d)[1]["tests"]
+        self.assertEqual((t["failing"], t["prev_failing"]), (["c3"], ["c3"]))
+        # a deleted skill counts as saved; a grown skill is NOT SHORTER; --target cannot ride along
+        (d / "skills" / "b" / "SKILL.md").unlink()
+        self.assertEqual(eg.unit_skill_tokens(d)[1], 2)
+        self.assertEqual(eg.unit_skill_tokens(d, "HEAD")[1], 3)
+        (d / "skills" / "a" / "SKILL.md").write_text(f"---\nname: a\ndescription: d\n---\n{rules}{rules}{rules}", encoding="utf-8")
+        code, out = run_("--passed", "3", "--failed", "1", "--failing", "c3", "--compress-from", "HEAD")
+        self.assertEqual((code, "NOT SHORTER" in out, "+" in out), (3, True, True), out)
+        with self.assertRaises(SystemExit):
+            eg.main(["tested", str(d), "--passed", "4", "--target", "c3", "--compress-from", "HEAD", "--no-notify"])
+        self.assertEqual(eg.compress_gate([], [], set(), 0, 0)[0], "NOT SHORTER")   # nothing to shrink
+        with self.assertRaises(SystemExit):   # an empty revision is refused, never read as "no gate"
+            eg.main(["tested", str(d), "--passed", "4", "--compress-from", "", "--no-notify"])
+        outside = Path(self.tmp.name) / "nogit"
+        eg.main(["init", str(outside), "--name", "nogit", "--topic", "t", "--tier", "moderate", "--standalone", "--last-checked", "2026-09-01"])
+        self.assertIsNone(eg.unit_skill_tokens(outside, "HEAD")) if not eg.git(["rev-parse", "--show-toplevel"], outside) else None
+
     def test_tested_predict_reports_hit_and_miss(self):
         """cost-hillclimb.md: the passed count is predicted as a range before the run; a miss says how to re-centre."""
         self.assertEqual(eg.prediction_check("3-5", 4)[0], True)
