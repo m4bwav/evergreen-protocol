@@ -7,6 +7,7 @@
 # harvestwright: as-stall-buckets https://github.com/anthropics/skills/tree/6e83444/skills/claude-api/shared/evals/eval-hillclimb.md tier A 2026-12-04 (stall)
 # harvestwright: as-predict-intervals https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04 (tested --predict)
 # harvestwright: 2611.19823 https://arxiv.org/abs/2611.19823 tier - 2026-12-21 (tested --compress-from)
+# harvestwright: paper 2611.23476 https://arxiv.org/abs/2611.23476 tier - 2026-12-21 (tested --target SCOPED RETRY)
 """evergreen.py - state and scheduling helper for the Evergreen Protocol.
 
 Pure standard library. Every command fails soft (prints a note, exits 0) so
@@ -2471,16 +2472,27 @@ def holdout_ids(d: Path) -> set[str]:
     return {str(c.get("id")) for c in (cases or []) if isinstance(c, dict) and c.get("holdout") is True and c.get("id")}
 
 
+SCOPED_RETRY_MAX = 3  # GUARD (arXiv:2611.23476) tries one in-round repair for 1 to 3 isolated regressions
+
+
 def tested_gate(prev, now, holdout, target):
     """Regression and tie gate for a tune edit (arXiv:2610.35434: reject ties, keep only edits that fix the target
     without breaking anything). prev is the failing list of the previous run, or None when there was none.
-    Returns (verdict, lines): verdict is ACCEPT, REGRESSED or TARGET STILL FAILING."""
+    Returns (verdict, lines): verdict is ACCEPT, REGRESSED or TARGET STILL FAILING. A REGRESSED edit that fixed its
+    target and broke 1 to SCOPED_RETRY_MAX cases also gets a SCOPED RETRY line: GUARD (arXiv:2611.23476) repairs
+    such an edit once by restating the new rule with an explicit when-condition before rejecting it. The verdict
+    stays REGRESSED; the retry is a new edit that must pass this gate on its own."""
     now_set = set(now)
     newly = sorted(now_set - set(prev or []))
     fixed = sorted(set(prev or []) - now_set)
     if prev is not None and newly:
         tagged = [f"{i} (holdout)" if i in holdout else i for i in newly]
-        return "REGRESSED", [f"REGRESSED: {', '.join(tagged)}"]
+        lines = [f"REGRESSED: {', '.join(tagged)}"]
+        if target not in now_set and len(newly) <= SCOPED_RETRY_MAX:
+            lines.append(f"SCOPED RETRY: target {target} passes and {len(newly)} case(s) broke; one retry allowed: restate "
+                         f"the new rule with a when-condition naming {target}'s situation, rerun {target} and "
+                         f"{', '.join(newly)}, keep it only if this gate accepts, else undo")
+        return "REGRESSED", lines
     if target in now_set:
         return "TARGET STILL FAILING", [f"TARGET STILL FAILING: {target}"]
     if prev is None:
@@ -2588,7 +2600,9 @@ def cmd_tested(a):
         for line in lines:
             print(line)
         if verdict != "ACCEPT":
-            print(f"{st['name']}: edit rejected, state unchanged; undo the edit and try a more general one (exit 3)")
+            nxt = ("make the one scoped retry above, or undo the edit and try a more general one"
+                   if any(x.startswith("SCOPED RETRY") for x in lines) else "undo the edit and try a more general one")
+            print(f"{st['name']}: edit rejected, state unchanged; {nxt} (exit 3)")
             sys.exit(3)
         t["prev_failing"] = prev or []
     t.update({"last_run": fmt_when(now, True), "harness": a.harness or t.get("harness"), "env": a.env or neutral_env(),

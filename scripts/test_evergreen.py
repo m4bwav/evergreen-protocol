@@ -1324,6 +1324,16 @@ class Scaffold(unittest.TestCase):
             self.assertEqual(code, code_want, out)
             self.assertIn(line, out)
             self.assertEqual(eg.load_state(d)[1]["tests"], before)   # a rejected run leaves the state alone
+        # arXiv:2611.23476 (GUARD): target fixed and 1 to 3 cases broke: still REGRESSED, plus one scoped retry
+        code, out = gated(["c1"])
+        self.assertIn("SCOPED RETRY: target c3 passes and 1 case(s) broke", out)
+        self.assertIn("make the one scoped retry above", out)
+        for failing in (["c3", "c1"], ["c1", "c2", "c4", "c5"]):   # target still failing; too many broke
+            code, out = gated(failing)
+            self.assertEqual((code, "REGRESSED" in out, "SCOPED RETRY" in out), (3, True, False), out)
+            self.assertIn("undo the edit and try a more general one (exit 3)", out)
+        self.assertEqual(eg.tested_gate(None, ["c1"], set(), "c3")[0], "ACCEPT")   # no previous run: no gate, no hint
+        self.assertEqual(eg.load_state(d)[1]["tests"], before)
         code, out = gated([])
         self.assertEqual(code, 0, out)
         self.assertIn("ACCEPT: fixed c3", out)
