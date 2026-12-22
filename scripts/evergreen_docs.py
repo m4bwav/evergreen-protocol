@@ -160,7 +160,7 @@ def check(unit: Path, names_all: bool = False, records: bool = False) -> list[di
     names, rels = index_repo(root)
     past = departures(root)
     gone, modules = past or ({}, ())
-    issues, asked = [], {}
+    issues, asked = [], []
     for md in doc_files(unit, records)[0]:
         try:
             rel = md.relative_to(root).as_posix()
@@ -185,8 +185,9 @@ def check(unit: Path, names_all: bool = False, records: bool = False) -> list[di
                     issues.append({"file": rel, "line": n, "code": "moved-path", "message": f"`{tok}` moved to `{was[1]}` {was[0]}",
                                    "hint": "read that change, then name the place the line means now"})
                 elif anchored(tok, base, md, root, names_all) or was and "/" in tok:
-                    for x in places:
-                        asked.setdefault(x + "/" * tok.endswith("/"), []).append(len(issues))
+                    for b in (md.parent, base, root):
+                        other = (places_of("no-such-name", (b,), root) or [""])[0]
+                        asked += [(len(issues), x + "/" * tok.endswith("/"), other) for x in places_of(tok.rstrip("/"), (b,), root)]
                     why = f": deleted {was[0]}" if was else ", and git never had it here" if past else ""
                     issues.append({"file": rel, "line": n, "code": "missing-path",
                                    "message": f"`{tok}` is not in the repo{why}",
@@ -195,9 +196,11 @@ def check(unit: Path, names_all: bool = False, records: bool = False) -> list[di
                 issues.append({"file": rel, "line": n, "code": "untested-claim",
                                "message": "guarantee claim names no test",
                                "hint": "cite the test that proves it in backticks (a tests file or an evals case)"})
-    # a path that git ignores is made at run time or kept out on purpose, so it is not missing; git stops at one beyond a symbolic link
-    ask = [x for x in asked if not x.startswith("../") and not any((root / p).is_symlink() for p in Path(x).parents)]
-    ignored = {n for x in (git(root, "check-ignore", "--stdin", "-z", data="\0".join(ask).encode()) or "").split("\0") for n in asked.get(x, ())} if ask else ()
+    # a path that git ignores is made at run time or kept out on purpose, so it is not missing, unless git ignores any other name in the
+    # folder it starts from too (a document tracked by force under .claude/): that is no word on the path. git stops at one beyond a symbolic link
+    ask = {x for _, *pair in asked for x in pair if x and not x.startswith("../") and not any((root / p).is_symlink() for p in Path(x).parents)}
+    out = set((git(root, "check-ignore", "--stdin", "-z", data="\0".join(ask).encode()) or "").split("\0")) if ask else ()
+    ignored = {n for n, x, other in asked if x in out and other not in out}
     return sorted((i for n, i in enumerate(issues) if n not in ignored), key=lambda i: i["code"] != "moved-path")   # a known answer first
 
 

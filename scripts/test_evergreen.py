@@ -4035,6 +4035,17 @@ class MovedPathsInDocs(unittest.TestCase):
         self.put(".gitignore", "out/\nnode_modules\n")
         self.assertEqual(self.found(text), [("missing-path", "`scripts/never.py` is not in the repo, and git never had it here")])
 
+    def test_documents_in_a_folder_that_git_ignores(self):
+        """Tracked by force, as skills under an ignored .claude/ often are: git ignores every name there, which says nothing about a path."""
+        self.put(".gitignore", ".claude/\nkept/*\nout/\n")
+        self.put(".claude/skills/x/SKILL.md", "`scripts/dead.py`, `scripts/never.py` and `scripts/out/a.json`\n")
+        self.put("kept/notes.md", "`scripts/never.py` and `scripts/old.py`\n")
+        self.git("add", "-f", ".claude", "kept")
+        self.git("commit", "-qm", "four")
+        dead, never = ("missing-path", "`scripts/dead.py` is not in the repo: deleted"), ("missing-path", "`scripts/never.py` is not in the repo, and git never had it here")
+        self.assertEqual(self.found("fine\n"), [("moved-path", "`scripts/old.py` moved to `lib/new.py`"), dead, never, never])
+        self.assertEqual(len(edocs.check(self.r / ".claude" / "skills" / "x")), 2)
+
     def test_a_path_beyond_a_symbolic_link(self):
         """git files the file under its real place, and refuses to say whether it ignores a path that goes through a link."""
         try:
