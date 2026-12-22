@@ -1503,10 +1503,11 @@ class Scaffold(unittest.TestCase):
         self.assertLess(eg.unit_skill_tokens(d)[0], 0.95 * before)
         t = eg.load_state(d)[1]["tests"]
         self.assertEqual((t["failing"], t["prev_failing"]), (["c3"], ["c3"]))
-        # a deleted skill counts as saved; a grown skill is NOT SHORTER; --target cannot ride along
+        # a deleted skill is not counted; a grown skill is NOT SHORTER; --target cannot ride along
         (d / "skills" / "b" / "SKILL.md").unlink()
         self.assertEqual(eg.unit_skill_tokens(d)[1], 2)
         self.assertEqual(eg.unit_skill_tokens(d, "HEAD")[1], 3)
+        (d / "skills" / "b" / "SKILL.md").write_text(f"---\nname: b\ndescription: d\n---\n{rules}", encoding="utf-8")
         (d / "skills" / "a" / "SKILL.md").write_text(f"---\nname: a\ndescription: d\n---\n{rules}{rules}{rules}", encoding="utf-8")
         code, out = run_("--passed", "3", "--failed", "1", "--failing", "c3", "--compress-from", "HEAD")
         self.assertEqual((code, "NOT SHORTER" in out, "+" in out), (3, True, True), out)
@@ -1518,6 +1519,119 @@ class Scaffold(unittest.TestCase):
         outside = Path(self.tmp.name) / "nogit"
         eg.main(["init", str(outside), "--name", "nogit", "--topic", "t", "--tier", "moderate", "--standalone", "--last-checked", "2026-09-01"])
         self.assertIsNone(eg.unit_skill_tokens(outside, "HEAD")) if not eg.git(["rev-parse", "--show-toplevel"], outside) else None
+
+    def test_tested_compress_from_refuses_what_it_cannot_vouch_for(self):
+        """A SKILL.md that is gone is not a saving, and a pass count below the anchor's is a lost case, named or not."""
+        root = Path(self.tmp.name) / "vouch"
+        root.mkdir()
+        d = root / "plug"
+        rules = "".join(f"- Rule {i}: when case {i} fails, check the output file before reporting.\n" for i in range(40))
+        head = "---\nname: s\ndescription: d\n---\n"
+        files = {n: d / "skills" / n / "SKILL.md" for n in ("a", "b")}
+
+        def g(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=str(root), check=True,
+                           capture_output=True)
+
+        def write(**texts):
+            for name, f in files.items():
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(texts.get(name, head + rules).encode("utf-8"))
+
+        def anchor(**block):
+            st = eg.load_state(d)[1]
+            st["tests"] = {**eg.new_tests_block(), "last_run": "2026-09-02T10:00", **block}
+            eg.save_state(d, st)
+
+        def run_(*extra, gate=("--compress-from", "HEAD")):
+            """Exit code and output; a refusal must leave evergreen.json as it was."""
+            was, buf = (d / "evergreen.json").read_bytes(), io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    eg.main(["tested", str(d), "--no-notify", *extra, *gate])
+                    code = 0
+                except SystemExit as e:
+                    code = e.code
+            if code != 0:
+                self.assertEqual((d / "evergreen.json").read_bytes(), was)
+            return code, buf.getvalue()
+
+        g("init", "-q", "-b", "main")
+        eg.main(["init", str(d), "--name", "plug", "--topic", "t", "--kind", "plugin", "--tier", "moderate", "--standalone",
+                 "--last-checked", "2026-09-01"])
+        write()
+        g("add", "-A")
+        g("commit", "-q", "-m", "anchor")
+        short = head + "- Check the output file.\n"
+        five = {"cases": 5, "passed": 5, "failed": 0, "failing": []}
+        four = {"cases": 5, "passed": 4, "failed": 1, "failing": ["c3"]}
+
+        # a SKILL.md the anchor had is emptied (no bytes, a BOM, the frontmatter alone) or deleted
+        for text in ("", "\ufeff \r\n", head):
+            with self.subTest(emptied=text):
+                anchor(**five)
+                write(b=text)
+                code, out = run_("--passed", "5")
+                self.assertEqual((code, "SKILL.md GONE: skills/b/SKILL.md (emptied)" in out), (3, True), out)
+        with self.subTest("deleted"):
+            anchor(**five)
+            write()
+            files["b"].unlink()
+            code, out = run_("--passed", "5")
+            self.assertEqual((code, "SKILL.md GONE: skills/b/SKILL.md (deleted)" in out), (3, True), out)
+
+        # the suite result against the anchor run: (anchor block, arguments, what the refusal says)
+        no_count = {"cases": None, "passed": None, "failed": None, "failing": ["c3"]}
+        hand_made = {"failing": ["c3"]}   # last_run set, the counts still at the zeros of a new block
+        in_use = {**five, "failing": ["c2"]}   # `failed` added c2 after a clean run
+        for name, block, args, says in (
+                ("fewer passed, no ids", five, ("--passed", "3", "--failed", "2"), "3 of 5 passed, the anchor run passed 5 of 5; 2 failing"),
+                ("fewer passed, none failed", five, ("--passed", "3"), "2 case(s) not run"),
+                ("fewer passed, one id of two", four, ("--passed", "3", "--failed", "2", "--failing", "c3,c3"), "1 failing case(s) not named"),
+                ("same counts, no id: maybe another case", four, ("--passed", "4", "--failed", "1"), "1 failing case(s) not named"),
+                ("same passed, more failed", five, ("--passed", "5", "--failed", "2"), "5 of 7 passed, the anchor run passed 5 of 5"),
+                ("same passed, a case not run", four, ("--passed", "4"), "4 of 4 passed, the anchor run passed 4 of 5; 1 case(s) not run"),
+                ("same passed, an id but no failed count", five, ("--passed", "5", "--failing", "c2"), "REGRESSED: c2"),
+                ("no counts at all", five, (), "5 case(s) not run"),
+                ("failed in use, not named", in_use, ("--passed", "4", "--failed", "1"), "1 failing case(s) not named"),
+                ("old anchor, unnamed failure", no_count, ("--passed", "3", "--failed", "2", "--failing", "c3"), "NOT COMPARABLE: 3 of 5 passed; 1"),
+                ("old anchor, no cases run", no_count, (), "NOT COMPARABLE: 0 of 0 passed; 1 case(s) not run"),
+                ("hand-made anchor, unnamed failure", hand_made, ("--passed", "4", "--failed", "1"), "NOT COMPARABLE")):
+            with self.subTest(name):
+                anchor(**block)
+                write(b=short)
+                code, out = run_(*args)
+                self.assertEqual((code, says in out), (3, True), out)
+
+        # a count below zero is refused with the gate and without it
+        for args in (("--passed", "-1"), ("--passed", "5", "--failed", "-1")):
+            for gate in (("--compress-from", "HEAD"), ()):
+                with self.subTest(args=args, gate=gate):
+                    anchor(**five)
+                    code, out = run_(*args, gate=gate)
+                    self.assertIn("cannot be negative", str(code))
+
+        # what must still be recorded
+        for name, block, args in (
+                ("good compress", five, ("--passed", "5")),
+                ("the known failure again", four, ("--passed", "4", "--failed", "1", "--failing", "c3")),
+                ("the known failure gone", four, ("--passed", "5")),
+                ("a case added since, passing", five, ("--passed", "6")),
+                ("failed in use, named", in_use, ("--passed", "4", "--failed", "1", "--failing", "c2")),
+                ("old anchor", no_count, ("--passed", "4", "--failed", "1", "--failing", "c3")),
+                ("hand-made anchor", hand_made, ("--passed", "4", "--failed", "1", "--failing", "c3"))):
+            with self.subTest(name):
+                anchor(**block)
+                write(b=short)
+                code, out = run_(*args)
+                self.assertEqual((code, "ACCEPT: compressed" in out), (0, True), out)
+                self.assertEqual(eg.load_state(d)[1]["tests"]["passed"], int(args[1]))
+        # a SKILL.md that had no body at the anchor either is not a loss
+        write(a=head)
+        g("commit", "-q", "-a", "-m", "a is a stub")
+        anchor(**five)
+        write(a=head, b=short)
+        self.assertEqual(run_("--passed", "5")[0], 0)
 
     def test_tested_predict_reports_hit_and_miss(self):
         """cost-hillclimb.md: the passed count is predicted as a range before the run; a miss says how to re-centre."""
