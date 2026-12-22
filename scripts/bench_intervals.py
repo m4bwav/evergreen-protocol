@@ -22,10 +22,13 @@ model is synthetic: real topics are burstier and their changes are not independe
 comparison between schedules, not as a forecast for any unit.
 
 Usage: python scripts/bench_intervals.py [--seed N] [--days 730] [--units 25] [--use-every 1] [--json]
-                                        [--rule major_div=4,change_div=2,quiet_mul=1.5]
+                                        [--rule major_div=4,change_div=2,quiet_mul=1.5] [--late]
 
 `--rule` overrides the step sizes in evergreen.RULE for the run (the example above is the protocol 1.10 rule; the
 1.11 steps are the default), so a candidate rule is scored by the same code path as the shipped one.
+
+`--late` adds a delay to every check of the rule, drawn from the delays of 407 real checks (LATE): people do not run a
+check on the day it is due. `--late --rule late_max=1` is the rule before 1.22, which counted the planned gap only.
 """
 from __future__ import annotations
 
@@ -48,6 +51,9 @@ FRESHCACHE = {"timeless": 22.0, "slow": 16.0, "medium": 15 / 24, "fast": 3 / 24}
 # the past predicts nothing. Two extra regimes test the claims the rule is built on: `shift` alternates 7-day and
 # 120-day gaps every 180 days ("fast, then slow, then fast again"), and `burst` clusters changes like releases
 # (an episode every 60 days on average, 3 changes per episode on average, spread over a few days).
+# Days between the due date and the check, in 20 equal steps: 407 checks of 150 real units, read from their histories on
+# 2026-12-22 (median 2, mean 7.4, 23% over a week).
+LATE = (0, 0, 0, 0, 0, 0, 0.8, 1, 2, 2, 2.8, 3, 4, 5, 6, 8, 15.5, 21.3, 25, 56)
 CLASSES = (
     ("2d", 2, "live", "fast"),
     ("7d", 7, "fast", "medium"),
@@ -106,10 +112,11 @@ def days_since_epoch(when: str | None) -> float | None:
     return None if dt is None else (dt - EPOCH).total_seconds() / 86400
 
 
-def evergreen_checks(changes: list[tuple[float, float]], tier: str, days: float, use_every: float) -> list[float]:
-    """Check times the shipped rule produces, run until the first check at or after the horizon."""
+def evergreen_checks(changes: list[tuple[float, float]], tier: str, days: float, use_every: float,
+                     late: random.Random | None = None) -> list[float]:
+    """Check times the shipped rule produces, run until the first check at or after the horizon; `late` draws the delays."""
     st = eg.new_state("bench", "synthetic", "skill", tier, "SKILL.md", "plugin", None, EPOCH.date())
-    t, last, i, checks = days_since_epoch(st["next_due"]), 0.0, 0, []
+    t, last, i, checks = days_since_epoch(st["next_due"]) + (late.choice(LATE) if late else 0), 0.0, 0, []
     while True:
         m = 0.0
         while i < len(changes) and changes[i][0] <= t:
@@ -125,7 +132,8 @@ def evergreen_checks(changes: list[tuple[float, float]], tier: str, days: float,
             return checks
         last = t
         nxt = t + use_every if st.get("verify_at_use") else days_since_epoch(st.get("next_due"))
-        t = max(nxt if nxt is not None else t + use_every, t + 1e-6)
+        delay = late.choice(LATE) if late and not st.get("verify_at_use") else 0
+        t = max(nxt if nxt is not None else t + use_every, t + 1e-6) + delay
 
 
 def grid(interval: float, days: float, phase: float = 1.0) -> list[float]:
@@ -158,14 +166,14 @@ def score(changes: list[tuple[float, float]], checks: list[float], days: float) 
     return {"delays": delays, "material": material, "stale": stale / days, "checks": sum(1 for t in checks if t < days)}
 
 
-def run(seed: int = 1, days: float = 730, units: int = 25, use_every: float = 1.0) -> dict:
+def run(seed: int = 1, days: float = 730, units: int = 25, use_every: float = 1.0, late: bool = False) -> dict:
     random.seed(seed)  # the rule's own jitter draws from the module-level generator; seeding it makes runs repeatable
     per_class, years = [], days / 365.0
     for name, gap, tier, fc in CLASSES:
         acc = {p: {"delays": [], "material": [], "stale": [], "checks": []} for p in POLICIES}
         for u in range(units):
             changes = make_changes(random.Random(f"{seed}-{name}-{u}"), gap, days)
-            ev = evergreen_checks(changes, tier, days, use_every)
+            ev = evergreen_checks(changes, tier, days, use_every, random.Random(f"late-{seed}-{name}-{u}") if late else None)
             budget = sum(1 for t in ev if t < days)
             schedules = {
                 "evergreen": ev,
@@ -190,7 +198,7 @@ def run(seed: int = 1, days: float = 730, units: int = 25, use_every: float = 1.
         per_class.append(row)
     summary = {p: {k: _mean([r["policies"][p][k] for r in per_class if r["policies"][p][k] is not None])
                    for k in ("checks_per_year", "delay_all", "delay_material", "stale_share")} for p in POLICIES}
-    return {"seed": seed, "days": days, "units_per_class": units, "use_every": use_every, "rule": dict(eg.RULE),
+    return {"seed": seed, "days": days, "units_per_class": units, "use_every": use_every, "late": late, "rule": dict(eg.RULE),
             "mix": [list(x) for x in MIX], "classes": per_class, "summary": summary}
 
 
@@ -206,7 +214,9 @@ def render(res: dict) -> str:
     lines = [f"Refresh-schedule benchmark: seed {res['seed']}, {res['days']:g} days, {res['units_per_class']} synthetic units "
              f"per class, {len(res['classes'])} classes, one use every {res['use_every']:g} day(s); rule steps "
              f"/{res['rule']['major_div']:g} on a major change, /{res['rule']['change_div']:g} on a change, "
-             f"x{res['rule']['quiet_mul']:g} when quiet. Synthetic change model; means are per class, then averaged over classes.", "",
+             f"x{res['rule']['quiet_mul']:g} when quiet, a late check counts up to x{res['rule']['late_max']:g}; the rule's checks "
+             f"{'come as late as real ones do' if res['late'] else 'come on time'}. "
+             "Synthetic change model; means are per class, then averaged over classes.", "",
              "| Policy | Checks per year | Mean delay, all changes (days) | Mean delay, material changes (days) | Share of time holding a stale material claim |",
              "|---|---|---|---|---|"]
     for p in POLICIES:
@@ -228,6 +238,7 @@ def main(argv=None) -> int:
     ap.add_argument("--use-every", type=float, default=1.0, help="days between uses of a verify-at-use unit (default 1)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--rule", help="override the step sizes, e.g. major_div=4,change_div=2,quiet_mul=1.5 (the protocol 1.10 steps)")
+    ap.add_argument("--late", action="store_true", help="the rule's checks come as late as 407 real ones did")
     a = ap.parse_args(argv)
     for kv in (a.rule.split(",") if a.rule else []):
         k, _, v = kv.partition("=")
@@ -239,7 +250,7 @@ def main(argv=None) -> int:
             s.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
-    res = run(a.seed, a.days, max(1, a.units), a.use_every)
+    res = run(a.seed, a.days, max(1, a.units), a.use_every, a.late)
     print(json.dumps(res, indent=2) if a.json else render(res))
     return 0
 

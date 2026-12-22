@@ -260,6 +260,29 @@ class IntervalRule(unittest.TestCase):
         st = eg.compute_next(st, 0.4, NOW, jitter=False)  # pinned twice -> promoted
         self.assertEqual((st["tier"], st["interval_days"]), ("fast", 3))
 
+    def test_a_late_check_counts_the_time_that_passed(self):
+        def late(days, m, tier="fast", interval=5, **kw):
+            st = state(tier, interval, last_checked=(NOW - timedelta(days=days)).strftime("%Y-%m-%d"), **kw)
+            return eg.compute_next(st, m, NOW, jitter=False)
+        self.assertEqual(late(5, 0.0)["interval_days"], 6.25)       # on time
+        self.assertEqual(late(2, 0.0)["interval_days"], 6.25)       # early: the plan counts
+        self.assertEqual(late(8, 0.0)["interval_days"], 10)         # 8 x 1.25
+        st = late(20, 0.0)
+        self.assertEqual(st["interval_days"], 12.5)                  # at most twice the plan: 10 x 1.25
+        self.assertIn("20 days passed, not 5: counted from 10", st["report"])
+        self.assertEqual(late(20, 0.4)["interval_days"], 6.67)      # a change cuts from there
+        self.assertEqual(late(20, 0.1)["interval_days"], 10)        # minor churn holds what was measured
+        self.assertEqual(late(60, 0.0)["interval_days"], 12.5)
+        self.assertEqual(late(20, 0.0, contradiction={"date": "2026-08-30", "note": "x"})["interval_days"], 3)
+        self.assertEqual(late(20, 0.0, verify_at_use=True)["interval_days"], 6.25)
+        self.assertEqual(late(20, None)["interval_days"], 5)        # a failed refresh keeps the schedule
+
+    def test_a_late_live_check_counts_hours(self):
+        st = state("live", 0.25, last_checked=(NOW - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M"))
+        self.assertEqual(eg.compute_next(st, 0.2, NOW, jitter=False)["interval_days"], 0.5)
+        st = state("live", 0.25, last_checked=(NOW - timedelta(hours=6, minutes=30)).strftime("%Y-%m-%dT%H:%M"))
+        self.assertEqual(eg.compute_next(st, 0.2, NOW, jitter=False)["interval_days"], 0.25)
+
     def test_minor_churn_holds(self):
         st = eg.compute_next(state("fast", 14), 0.2, NOW, jitter=False)
         self.assertEqual(st["interval_days"], 14)
