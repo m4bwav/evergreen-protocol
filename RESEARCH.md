@@ -108,6 +108,11 @@ Best sources (primary first): code.claude.com/docs (plugins-reference, skills, h
 
 ## Findings log
 
+### R-20261222-3 · 2026-12-22 · Most names that match nothing never did (arXiv 2608.03734): ask git before calling a reference stale
+summary: ReCite (ASE '26) looks for function names in Linux kernel comments that match no definition. Of 83,241 mentions 8,258 matched nothing, and 86.9% of those had matched nothing when they were written either. It asks git which names once existed and has a model write a repair for those only; 50 of 75 submitted patches were accepted. Of the repairs that missed, 9 of 22 were comments that record history, where the old name is right. Limits: C code and one kernel, one model for the repairs. `docs` had the same noise with file paths, and the same two answers fit: ask git, and leave records alone. Not taken: a repair written by a model (git names the new place), and the check on function names: in the main documents of 126 repositories it found nothing stale.
+track: testing, practice. sources: arxiv.org/abs/2608.03734 (read in full; the replication package was not opened). magnitude: 0.2.
+applied: C-20261222-7
+
 ### R-20261222-1 · 2026-12-22 · One static check shows how seven agents load a skill
 - Summary: NVIDIA's SkillEvaluator (Apache-2.0) records the request that each agent sends to its model and publishes what its loader does with a skill. `skillevaluator harness-check <folder>` then says for Claude Code, Codex, Copilot CLI, Hermes, OpenClaw, OpenCode and pi whether a skill loads, loads in part or is dropped, without a model call: 206 skills in 37 seconds. Causes found: front matter that is not valid YAML, a description over 1,024 characters, a nested SKILL.md that loads as a skill of its own, `${CLAUDE_SKILL_DIR}` left as text outside Claude Code. Its profiles name the version they were checked on and can be out of date: Claude Code 2.1.354 listed a description that the profile calls lost.
 - Track: testing, tooling
