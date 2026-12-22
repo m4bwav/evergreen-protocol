@@ -1,5 +1,29 @@
 # Changelog: evergreen
 
+## 1.20.1 (2026-12-22)
+
+### C-20261222-2 · 2026-12-22 · Lint finds headers and descriptions that make other agents drop a skill
+because: R-20261222-1. Two of 206 published skills checked had been missing in four agents for months: their description held an unquoted colon and space, which is not valid YAML. Claude Code showed them all the same. Nine more had a description over 1,024 characters, which Copilot CLI drops.
+files: scripts/evergreen.py (yaml_faults, yaml_value_fault, description_of, frontmatter_problems), scripts/test_evergreen.py (three tests, one escape fixed), skills/evergreen-new/SKILL.md (Step 1)
+`lint` names front matter that a strict YAML parser refuses, for skills and agents, and a skill description over the limit, counted as Copilot CLI counts it. The YAML check is the same code as tokenwright's rule ST027; both give the same answer on 708 real files.
+verified: full suite; the check finds the one bad header and the nine long descriptions left in the author's catalog and nothing else.
+
+### C-20261222-1 · 2026-12-22 · A date in evergreen.json always counts, and lint reads the state file
+because: L-20261221-1, second time. Fifteen units written by hand set both `verify_at_use` and `next_due`. The audit showed them as `n/a` whatever the date said; eight were 2 to 62 days past it.
+files: scripts/evergreen.py (freshness, state_problems, lint, CLAIM_KEYS), scripts/test_evergreen.py (Freshness, two tests), protocol/PROTOCOL.md (section 3), skills/evergreen-audit/SKILL.md, LEARNINGS.md
+A unit counts as `n/a` only when its date is gone, which is what the interval rule writes when it stops a schedule. The rule itself is unchanged. `lint` now names four values nothing can use: an unknown tier, both kinds of schedule at once, a claim whose date sits under a name nothing reads, and a magnitude that is not a number from 0 to 1.
+verified: three deliberate faults each fail a new test; full suite.
+
+### C-20261221-7 · 2026-12-21 · Learnings consolidation: 26 active to 3, their rules moved where they are read
+because: 26 active entries over a limit of 25 (audit flag consolidate:26>25)
+files: LEARNINGS.md, LEARNINGS-ARCHIVE.md, protocol/TESTING.md (sections 1, 2 and 8), agents/evergreen-researcher.md, AGENTS.md, skills/evergreen-convert/SKILL.md
+Most entries were already a command, a check or a line in the docs; nine rules had no home and got one: decoys with their peer loaded, file evidence that must be new, a skill named on every case, a suite that ends on git status, names and definitions copied letter for letter, claims whose page may have gone, contributor rules for templates and stubs, a unit folder for a saved skill. L-030 now keeps what eleven harness lessons share. The one-line index of archived ids left LEARNINGS.md, since the link check reads the archive.
+
+### C-20261221-6 · 2026-12-21 · Three old traps fixed: unit names, plugin eval folder, half a Maintenance block
+because: L-041, L-037, L-016 (each carried a workaround for two months)
+files: scripts/evergreen.py (load_state, units_named, cases_dir, eval_export, scaffold), scripts/evergreen_probe.py, scripts/test_evergreen.py
+`status`, `checked`, `claims` and every other command that loads a unit take the bare name `audit` prints; a name two units share is refused with both folders. `eval-export` writes the cases of a skill inside a plugin to `<plugin root>/evals/<skill>`, because `claude plugin eval` refuses a folder under `skills/`; cases already in the unit stay in use, and `grader-probe` reads the same place. `init --append-maintenance` adds the Maintenance section to a SKILL.md that already had Step 0.
+
 ## 1.20.0 (2026-12-21)
 
 ### C-20261221-5 · 2026-12-21 · The audit sees every unit: skills/ and plugins/ folders at any depth, one line for a bad file, due units first, and a registry that can be cleaned
