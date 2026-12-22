@@ -1,5 +1,25 @@
 # Changelog: evergreen
 
+## 1.20.2 (2026-12-22)
+
+### C-20261222-5 · 2026-12-22 · lint finds ids that an archive elsewhere in the repository defines
+- because: user request (upkeep run). About 60 units were told that ids were never defined although an archive under `ai-docs/` holds them, so the real gaps drowned.
+- files: scripts/evergreen.py (`ids_elsewhere`, `check_links`), scripts/test_evergreen.py
+`lint`, `links` and `audit --checks` look for an id in the other tracked markdown files of the repository before they report it. A file under `ai-docs/`, or one that belongs to no other unit, counts as a definition. When another unit defines the id, the report names the unit and the way to write the reference (`other-unit:L-003`), because ids are local to a unit. An entry written as a list item (`- L-003 ...`) still does not count: the log format asks for headed entries.
+
+### C-20261222-3 · 2026-12-22 · Git calls take no optional lock, so a killed one leaves none behind
+because: three empty `.git/index.lock` files in one repository in one night. `git status` takes that lock to save a refreshed index; a time limit that kills it on a busy drive leaves the lock, and every later commit fails until someone removes it.
+files: scripts/evergreen.py (GIT_OPTIONAL_LOCKS above `git`), scripts/test_evergreen.py (also test_plugin_own_unit_is_clean)
+Every git that the scripts and hooks start runs with `GIT_OPTIONAL_LOCKS=0`, as git's documentation advises for background use. A value that is already set stays.
+Two branches that picked the same change id no longer turn master red: the self-test leaves that note to `changes fold`, which renumbers it. It happened with #74, whose entry is C-20261222-4 now.
+verified: in a trial repository the lock stayed in 9 of 25 killed runs, and in none of 25 with the variable; full suite.
+
+### C-20261222-4 · 2026-12-22 · tested --compress-from refuses a SKILL.md that is gone and a run that cannot be compared
+because: T-20261222-1, C-20261221-1. An independent check of the gate found that it took a deleted or emptied SKILL.md for a full saving, accepted a lower passed count when no failing ids were given, and recorded a negative count.
+files: scripts/evergreen.py (unit_skill_texts, skills_gone, anchor_without_ids, suite_gap, compress_gate, cmd_tested), scripts/test_evergreen.py (test_tested_compress_from_refuses_what_it_cannot_vouch_for), protocol/TESTING.md (section 5, step 9), skills/evergreen-tune/SKILL.md (Step 6)
+Two new refusals, exit 3 with the state unchanged. SKILL.md GONE: a SKILL.md that had a body at REV is deleted or has at most its frontmatter left, with or without a final newline; a skill retired on purpose is an ordinary change, recorded without the gate. NOT COMPARABLE: a failing case is not named in --failing, or fewer cases were run than the last recorded run had; the line shows both passed counts. Under the gate, ids in --failing count even when --failed is 0. A record without counts is still an anchor and is compared by its failing ids; an anchor run that counted more failures than it named must be recorded again with its ids, and the refusal says so. A negative --passed or --failed is refused by `tested` with or without the gate.
+verified: self-test 220 OK (1 skipped); T-20261222-1 held-out 12 of 12 right against 4 of 12 before, and 10 of 10 against 4 of 10 on a second input.
+
 ## 1.20.1 (2026-12-22)
 
 ### C-20261222-2 · 2026-12-22 · Lint finds headers and descriptions that make other agents drop a skill

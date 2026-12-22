@@ -1031,6 +1031,29 @@ class Scaffold(unittest.TestCase):
         (d / "TESTS-ARCHIVE.md").write_text("# Archive\n\n### T-20260904-1 · old\n- led to: none\n", encoding="utf-8")
         self.assertEqual([p for p in eg.check_links(d, st) if "T-2026" in p], [])
 
+    def test_ids_defined_elsewhere_in_the_repository(self):
+        root = Path(self.tmp.name) / "tworepo"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, capture_output=True)
+        for name in ("one", "two"):
+            eg.main(["init", str(root / "skills" / name), "--name", name, "--topic", "t", "--standalone", "--last-checked", "2026-09-01"])
+        d = root / "skills" / "one"
+        log = d / "CHANGELOG.md"
+        log.write_text(log.read_text(encoding="utf-8") + "\n### C-20260905-1 · 2026-09-05 · x\n- because: L-007, R-20260801-2, T-20260801-3\n", encoding="utf-8")
+        other = root / "skills" / "two" / "LEARNINGS.md"
+        other.write_text(other.read_text(encoding="utf-8") + "\n### L-007 · 2026-09-02 · y\n- Trigger: a\n", encoding="utf-8")
+        (root / "ai-docs").mkdir()
+        (root / "ai-docs" / "research-before-1.0.md").write_text("# Old\n\n### R-20260801-2 · 2026-08-01 · z\n", encoding="utf-8")
+        (root / "notes.md").write_text("# Notes\n\n### T-20260801-31 · another id\nT-20260801-3 is only cited here\n", encoding="utf-8")
+        _, st = eg.load_state(d)
+
+        def missing():
+            return [p for p in eg.check_links(d, st) if "never defined" in p]
+        self.assertEqual(len(missing()), 3)  # untracked files do not count: another checkout would not have them
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+        self.assertEqual(missing(), ["referenced but never defined: L-007 (two defines it; write two:L-007)",
+                                     "referenced but never defined: T-20260801-3"])
+
     def test_use_log_and_uses(self):
         payload = {"session_id": "1234abcd-ef", "transcript_path": "/x/t.jsonl", "cwd": "/work", "hook_event_name": "PostToolUse",
                    "tool_name": "Skill", "tool_input": {"skill": "evergreen-audit"}, "tool_response": {"ok": True}}
