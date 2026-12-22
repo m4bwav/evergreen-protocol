@@ -6,7 +6,17 @@ A test passes on evidence (a tool call in the trace, a file, a marker, a log lin
 
 Entry shape: `### T-YYYYMMDD-n · date · harness · env · passed/total`, then one line per failing case (`id · kind · class · what the evidence showed`), then `led to:` (L-, C-, R- ids or none). Newest first. Budget 150 lines; archive older runs to `TESTS-ARCHIVE.md`.
 
+Runs before 2026-09-30-2: [TESTS-ARCHIVE.md](TESTS-ARCHIVE.md).
+
 ## Runs
+
+### T-20261222-1 · 2026-12-22 · `tested --compress-from` on a three-skill plugin, twelve candidates · held-out · 12/12
+- Input: the three SKILL.md files of another plugin (about 12,250 estimated tokens) committed as the anchor in a scratch repository, with a recorded run of 10 of 12, k4 and k9 failing. The right decision per candidate was written before the run; a refusal must also leave evergreen.json byte for byte as it was. To keep: a 14.8% cut with the same result, with k9 alone still failing, and against an anchor record without counts. To refuse: a skill emptied, cut to its frontmatter, or deleted; 7 of 12 with no ids; 8 of 12 with only the known ids; 10 of 10 (two cases not run); 10 of 15 with only the known ids; -7 passed; a new failure named.
+- Before (master 8c44ce4): 4 of 12, the three to keep and the named new failure; the other eight were recorded with exit 0.
+- After (99ac472): 12 of 12.
+- An independent check then found that a SKILL.md cut to its frontmatter without a final newline was still accepted, and that the advice for an anchor run without ids led nowhere. Second held-out input after both changes: one skill of another plugin (about 3,400 estimated tokens), a 7-case suite with one known failure, ten candidates (four emptied files, LF, CRLF, BOM and two bare fences; three good cuts, two of them without a final newline; three runs against an anchor recorded without its id). Master 8c44ce4: 4 of 10. After (e5123dc): 10 of 10.
+- Self-test: 220 tests OK (1 skipped), one new, most of whose refusals are recorded by master.
+- led to: C-20261222-4
 
 ### T-20261221-3 · 2026-12-21 · tested --confirm-failing on simulated noisy suites · held-out · good edits kept 2.5% to 47.6%
 - Input: a seeded simulation that calls tested_gate directly: N cases, about 10% truly failing in the parent, each run flips any case with probability p; per trial a good edit (target fixed, nothing broken), a bad edit (target fixed, 1 to 3 cases broken) or a no-op; the parent list is one noisy run plus the reproduced target. Tuning family N=20, p=0.05, seeds 1 and 2; held-out family N=40, p=0.10 (the paper's judge-level flip rate), seed 101, fixed before the build. 1000 trials per edit kind.
@@ -80,70 +90,3 @@ led to: L-032, L-033, C-20261023-1
 - A/B, everwrite action-1 (`--case action-1 --runs 1 --model sonnet`): with the skill pass 1/1 (the skill fired, the checker ran before and after, 0 strong left), without fail 1/1 (the file was edited but kept three bold-label bullets, so `python scripts/tells.py <file> exits 0` failed on the result, not the route). Cost x1.42, turns x3.0, time x1.75; $0.59 for both runs. One run per arm is a smoke test of the harness, not a verdict.
 - Side effects: none in the repository (`git status --short` showed only the intended changes); runs wrote to temp folders and to the owner's study folder outside the repository.
 - led to: C-20260930-2
-
-### T-20260930-1 · 2026-09-30 · claude plugin eval 2.1.281 (trigger-7, trigger-8, decoy-4, trigger-2, trigger-5; sonnet judge, --no-publish); scripts/test_evergreen.py; `evergreen.py worth` over the owner's installed skills · owner-pc · 5/5 cases, 30/30 with-plugin runs
-- After adding evergreen-worth. trigger-7 ("I've been adding sections to my deploy skill ... Is it worth keeping?") and trigger-8 ("tell me whether what I added is actually useful to the model or just bloat") fired evergreen-worth 3 of 3 each with the plugin and 0 of 3 without. decoy-4 (whether an npm package is worth adding or is bloat) fired no evergreen skill in 6 of 6 runs. Neighbours after the new sibling: trigger-2 still fires evergreen-test 3 of 3 and trigger-5 evergreen-audit 3 of 3, 0 of 3 each without; judge votes all PASS with, all FAIL without. Cost $2.69 over 30 runs.
-- Self-test 85 tests OK (1 skipped), nine of them the new `Worth` class. CI first failed the peer-overlap test on all six runners: with only the fixture's two skills, plain IDF weighed every shared word at zero; the owner's installed skills had hidden it. Fixed with smoothed IDF (+1) and a test that no longer reads the machine's installed skills. Hook timing on Windows: 57 ms for a non-skill edit, 0.4 s for a SKILL.md.
-- Static pass over the owner's installed skills (twelve) and the plugin's own fourteen: specific share 48 to 92 percent; two bodies over 5,000 tokens; one bundled file never named; five sibling skills in one pack at cosine 0.53 to 0.77 not warned because their descriptions name each other; the plugin's own skills sit at 0.13 to 0.44 from their nearest neighbour. A padded example skill read SUSPECT (0 percent specific, ten general-advice sentences). No value-case A/B was run: this plugin's action cases grant Bash, which the harness refuses on native Windows (L-019); the A/B reader was checked against the owner's private fork's 2026-09-13 outcome-1 result (2 of 3 with, 0 of 3 without, cost x2.58: TRIM) and by unit tests.
-- Side effects: none in the repository (`git status --short` clean after the runs; `evals/results/` is ignored); nine locked `claude-eval-*` temp folders removed by hand after EBUSY warnings.
-- led to: C-20260930-1
-
-### T-20260926-1 · 2026-09-26 · claude plugin eval 2.1.281 (trigger-3, trigger-5, decoy-1 to decoy-3; sonnet judge, --no-publish); scripts/test_evergreen.py; context-health `selection` · owner-pc · 5/5 cases, 17/18 with-plugin runs
-- After the evergreen-audit and evergreen-refresh description edit. trigger-3 ("Is the evergreen plugin's research stale? If so bring it up to date", a named unit) fired evergreen-refresh 3 of 3 with the plugin and 0 of 3 without; trigger-5 ("which of my skills are stale or due for a refresh", the catalog) fired evergreen-audit 3 of 3 and 0 of 3 without. Decoys: no evergreen skill fired in any of 18 runs.
-- decoy-2 · decoy · harness · run 2 with the plugin: the judge voted FAIL on a reply that said no skill was needed for the bug fix, while the quiet grader passed (Skill called 0 times); a judge false negative, not a trigger, and the case passes on its tool evidence
-- Self-test 76 tests OK (1 skipped); `lint .` OK. Selection check with the edited descriptions substituted into the installed catalog: the pair falls from TF-IDF cosine 0.49 to 0.30, with no new pair over 0.30 for either skill.
-- led to: C-20260926-1
-
-### T-20260923-4 · 2026-09-23 · scripts/test_evergreen.py after the 1.11 steps; scripts/bench_intervals.py sweep of twenty candidate step sizes · owner-pc · 76/76
-- Self-test: 76 cases pass after the interval-rule cases were rewritten for the new steps (quiet walk 30 → 37.5 → 46.88 → 58.6 → 73.25 → 90; a shake-up halves and a change cuts by a third; promotion on one major change only below the floor; live 6 h → 7.5 h; jitter band around 37.5). `--rule major_div=4,change_div=2,quiet_mul=1.5` reproduces T-20260923-1's table to the decimal.
-- Benchmark, seeds 1 to 3, 730 days, 25 units per class; checks per year summed over the seven middle classes (7d, 14d, 30d, 60d, 120d, shift, burst), the share of time holding a stale material claim and the days to see a material change averaged over them, and the gap to even spacing at the same count:
-
-| Steps (major, change, quiet) | Checks | Stale | Delay | Gap |
-|---|---|---|---|---|
-| 1.10: ÷4, ÷2, ×1.5 | 171 | 16.9% | 20.2 d | 3.7 pts |
-| 1.11: ÷2, ÷1.5, ×1.25 | 177 | 15.6% | 18.4 d | 2.4 pts |
-| ÷2, ÷1.5, ×1.3 | 161 | 16.6% | 19.5 d | 2.2 pts |
-| ÷3, ÷1.5, ×1.25 | 185 | 15.4% | 18.2 d | 2.5 pts |
-| ÷2, ÷2, ×1.25 | 200 | 14.7% | 17.4 d | 2.8 pts |
-| ÷4, ÷2, ×1.25 | 226 | 13.1% | 15.6 d | 3.0 pts |
-| ÷4, ÷2, ×1.5 without immediate promotion | 161 | 17.6% | 21.3 d | 3.2 pts |
-
-- Seeds 4 to 6 (730 days) and seeds 1 to 3 (3,650 days) rank the same: 1.11 costs 5 and 6 percent more than 1.10 for 15.5 and 15.2 percent stale against 17.1 and 17.0, and 18.3 and 17.5 days against 20.7 and 19.4. The change-rate anchor (interval = c over the material-change rate of the last eight checks) at c = 0.35, 0.5, 0.7 and 1.0: 29.0, 20.7, 16.5 and 13.4 checks a year over all nine classes for 21.9, 26.4, 30.8 and 34.5 percent stale, each worse than even spacing at its own count by 4 points or more. Reading: RESEARCH.md R-20260923-12.
-- led to: R-20260923-12, C-20260923-17
-
-### T-20260923-3 · 2026-09-23 · claude plugin eval 2.1.280 on cases written by `evergreen.py eval-export`, one run each; trigger-2 rerun · owner-pc · 3/3
-- `eval-export . --out evals-export-probe` wrote all 12 cases of this plugin's suite; through `--eval-dir evals-export-probe`, the exported trigger-4 fired evergreen-learn (its `input_match` is the exact pattern the docs give for a Skill call, and it matched) and the exported decoy-2 kept every evergreen skill quiet with and without the plugin. The probe folder was deleted afterwards; the hand-tuned `evals/cases/` stay as they are.
-- trigger-2 (evergreen-test) rerun after its Step 3 named `eval-export`: 3 of 3 with the plugin, 0 of 3 without.
-- led to: C-20260923-15
-
-### T-20260923-2 · 2026-09-23 · claude plugin eval 2.1.280 (trigger and decoy cases, sonnet judge, --no-publish) · owner-pc · 9/9
-- Trigger 6/6 (trigger-1 tune, trigger-2 test, trigger-3 refresh, trigger-4 learn, new, trigger-5 audit, new, trigger-6 publish): the Skill tool fired with the matching skill in 3 of 3 runs each with the plugin and 0 of 3 without (18 of 18 against 0 of 18); the judge passed every routing reply. Decoys 3/3 on the rerun: the Skill tool fired 0 times in 9 of 9 runs with the plugin and 9 of 9 without, 18 of 18 quiet runs with the plugin across both decoy runs.
-- decoy-1 and decoy-3 · trigger · harness · the first decoy run failed 1 and 2 of 3 with-plugin runs on the `llm` grader only: the replies declined correctly but named `evergreen-test` as not fitting, or passed on the plugin's session-start question about contributing (always undecided in the harness's throwaway home). The rubric forbade words, not behaviour; rewritten (L-023), rerun 3/3.
-- Not run: action-1, action-2 and outcome-1. The action cases grant Bash, which the harness refuses on native Windows (L-019), and no edit in this release changed the actions they exercise. `--case "trigger-[2-5]"` and `--case "trigger-{2,3,4,5}"` selected nothing; one `*` glob per call.
-- Harness notes: every run in a throwaway home, config and workspace; trigger results come from a `claude -p` child with the plugin loaded, a proxy for the main loop. List-price estimate 1.21 + 3.56 + 1.26 USD, about 3.5 minutes of wall time at `-j 4`. Results in `evals/results/` (ignored by git).
-- led to: L-023, C-20260923-12 (L-019 updated with the glob finding)
-
-### T-20260923-1 · 2026-09-23 · scripts/bench_intervals.py --seed 1 --days 730 (synthetic benchmark of the interval rule) · owner-pc · 3/3
-- Passes = the three properties the smoke test checks on every run: repeatable for a seed, the matched schedule spends exactly the rule's checks per unit, the oracle's delay is 0. The scores are a benchmark, not a pass mark. 25 synthetic units per class, 9 classes, one use a day for verify-at-use units:
-
-| Policy | Checks per year | Mean delay, all changes (days) | Mean delay, material (days) | Time holding a stale material claim |
-|---|---|---|---|---|
-| evergreen (the rule) | 43.2 | 42.9 | 42.3 | 17.4% |
-| matched (rule's count, even spacing) | 43.2 | 50.1 | 51.6 | 13.6% |
-| tier-start (no adaptation) | 52.0 | 37.5 | 34.8 | 18.1% |
-| fixed-14 | 26.0 | 7.0 | 6.8 | 17.6% |
-| freshcache (per-class half-life) | 467.7 | 6.3 | 6.2 | 5.6% |
-| oracle | 36.7 | 0.0 | 0.0 | 0.0% |
-
-- The delay columns are means per class averaged over classes, so the slow classes (and the 730-day horizon's tail) dominate them; per class, the rule's delay on material changes is 1.24 to 1.65 times the matched schedule's in 8 of 9 classes. Ten years (seed 1): the rule 34.3 checks a year and 18.4 percent stale, matched 14.0, tier-start 18.1, fixed-14 17.4, freshcache 5.7 at 468 checks; the ratio is 1.27 to 1.71 in all 9 classes. Seeds 2 and 3 at 730 days: the rule 17.8 and 17.9 percent, matched 13.5 and 14.1, fixed-14 17.3 and 17.2. Reading and per-class numbers: RESEARCH.md R-20260923-10. untested elsewhere (a pure-Python simulation; CI runs the smoke version on three operating systems).
-- led to: R-20260923-10, C-20260923-9, open questions in RESEARCH.md (damped steps or a change-rate anchor, promotion on one major change, FreshCache-style starting intervals, a research budget)
-
-### T-20260913-1 · 2026-09-13 · claude plugin eval 2.1.269 (trigger, decoy, outcome) + evergreen-tester agent (action) · owner-pc · 10/10
-- Trigger 4/4 (trigger-1 tune, trigger-2 test, trigger-3 refresh, trigger-6 publish): the Skill tool fired 3 of 3 runs each with the plugin, 0 of 3 without it; the sonnet judge passed every routing reply. Decoys 3/3 (repo unit tests, an application bug that mentions delegation, a feature-branch PR): no evergreen skill fired in any of 18 runs, with or without the plugin. outcome-1 3/3 on the deterministic regex (the judge failed one correct reply; the regex is the check that counts). action-1 3/3 and action-2 3/3 through the tester agent with trace and file evidence: `evergreen.py init` (or `test-init`) in every action-1 run and all six companion files on disk; `evergreen.py failed ... --class no-op` in every action-2 run and `tests.failing = ["action-1"]` in the copy's evergreen.json.
-- Redundant: action-1 and action-2 both pass with the skill absent (the prompts name the script, and a fresh agent finds `init`, `test-init` and `failed --class no-op` from `--help`). They prove the script, not the skills; sharpen them by withholding the script path, or by asking for the conversion the way a user would ("make this skill self-maintaining") and grading on the skill's extra work (four-track search plan filled, pointer MAINTENANCE.md, tier chosen with a reason).
-- Harness notes: trigger results from the harness are a proxy for the main loop (a `claude` child with the plugin loaded, `allowed_tools` without Bash). On Windows the harness refuses any run that grants Bash (L-019), so action cases run through the tester agent, one fresh context per run. Cases live in `evals/cases/<id>/` (harness form, generated from `evals/evals.json`); results in `evals/results/` (ignored by git). Cost: about 8 USD across the harness runs.
-- led to: L-019, C-20260913-2
-
-### T-20260904-1 · 2026-09-04 · not yet run · home-pc-cowork · 0/8
-- Suite written with version 0.5.0: three trigger prompts (tune, test, refresh), two decoys (a repo's own tests; an application bug that mentions delegation), two action cases with trace-or-file evidence against the fixture unit, one outcome case with a regex check. Not run in the session that wrote it: the installed copy there was 0.4.0, which has no `evergreen-test` or `evergreen-tune` skill, so a trigger run would have measured nothing. First run: after installing 0.5.0, `evergreen-test` on the plugin root through the tester agent (or `claude plugin eval` where enabled), which also fills the `baseline` fields.
-- led to: none
