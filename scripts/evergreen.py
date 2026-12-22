@@ -58,7 +58,8 @@ Commands
   trigger-lint <unit>|--all [--margin X]   free lexical check: weakest trigger beats strongest decoy on the description
   trigger-probe <unit> [--case ID] [--runs N] [--description TEXT] [--full]   live trigger check: claude -p killed at the first tool call
   stall <unit>|--all [--rounds N] [--json]  when tuning stalls: bucket the failures in TESTS.md (artifact, grader, infra, structural, variance)
-  register <unit> | unregister <unit>
+  register <unit> | unregister <unit>       unregister also keeps the audit's walk from listing the unit again
+  unregister --gone [--dry-run]     drop every registry entry whose folder was deleted (keeps a copy of registry.json)
   bump    <unit> --learnings|--changes|--research|--tests
   export  <repo>                    copy the plugin into <repo>/.agents/ for non-Claude agents
   pack    [--out DIR] [--mail] [--split KB] [--no-git]   build evergreen-<version>.zip, .plugin, INSTALL-PROMPT (+ MANIFEST.json, baseline,
@@ -428,6 +429,8 @@ def register(unit: Path, st: dict) -> None:
     reg["units"] = [u for u in reg["units"] if u.get("path") != path
                     and not (u.get("path") and str(main_checkout_twin(Path(u["path"])) or "") == path)]
     reg["units"].append(entry)
+    if path in (reg.get("ignored") or []):
+        reg["ignored"] = [p for p in reg["ignored"] if p != path]  # registering a unit brings it back
     if st.get("kind") == "plugin" and (unit / "scripts" / "evergreen.py").exists() and (unit / "protocol" / "PROTOCOL.md").exists():
         reg["plugin_root"] = str(unit.resolve())  # the plugin code that is running, worktree or not; only the evergreen plugin itself, never another plugin unit (L-024)
     save_registry(reg)
@@ -455,12 +458,40 @@ def resolve_protocol(d: Path, st: dict) -> Path | None:
 
 
 def unregister(unit: Path) -> bool:
+    """Drop a unit from the registry. A folder that is still there goes on the `ignored` list, or the next walk would
+    find it again (a retired plugin's clone, an archived repository); register() and checked() take it off."""
     reg = load_registry()
     path = str(unit.resolve())
     before = len(reg["units"])
     reg["units"] = [u for u in reg["units"] if u.get("path") != path]
+    if (unit / "evergreen.json").exists():
+        reg["ignored"] = sorted({*(reg.get("ignored") or []), path})
     save_registry(reg)
     return len(reg["units"]) < before
+
+
+def is_gone(path: str) -> bool:
+    """The unit folder was deleted. A path written by another system, or on a drive that is not here now, is not gone."""
+    if (os.name == "nt") != _looks_windows(path):
+        return False
+    p = Path(path)
+    return Path(p.anchor).exists() and not (p / "evergreen.json").exists()
+
+
+def unregister_gone(dry_run: bool = False) -> tuple[list[str], Path | None]:
+    """Drop every entry whose folder was deleted, after copying registry.json beside itself. Returns the paths and the copy."""
+    reg = load_registry()
+    gone = [str(u["path"]) for u in reg["units"] if u.get("path") and is_gone(str(u["path"]))]
+    lost = {p for p in reg.get("ignored") or [] if is_gone(p)}
+    if dry_run or not (gone or lost):
+        return gone, None
+    backup = registry_path().with_name(f"registry.json.bak-{datetime.now():%Y-%m-%d-%H%M%S}")
+    shutil.copy2(registry_path(), backup)
+    reg["units"] = [u for u in reg["units"] if str(u.get("path")) not in set(gone)]
+    if lost:
+        reg["ignored"] = [p for p in reg["ignored"] if p not in lost]
+    save_registry(reg)
+    return gone, backup
 
 
 # ---------- interval rule (protocol/INTERVALS.md) ----------
@@ -912,7 +943,7 @@ def status_line(d: Path, st: dict, fr: dict, verbose: bool = False) -> str:
         tag = " (installed copy; edit source)"
     elif src == "source-unreachable" and verbose:
         tag = " (source not visible from here; mounted or sandboxed?)"
-    return f"{fr['name']:<32} {str(fr['kind']):<8} {str(fr['tier']):<9} last {str(fr['last']):<10} due {str(fr['due']):<16} {fr['status']}{extra}{flags}{tag}"
+    return f"{str(fr['name'] or d.name):<32} {str(fr['kind']):<8} {str(fr['tier']):<9} last {str(fr['last']):<10} due {str(fr['due']):<16} {fr['status']}{extra}{flags}{tag}"
 
 
 # ---------- discovery ----------
@@ -943,26 +974,49 @@ def is_linked_worktree(d: Path) -> bool:
     return text.startswith("gitdir:") and "/worktrees/" in text.replace("\\", "/")
 
 
+# Never entered. The second line holds copies of units with frozen dates and other tools' data files, never a unit's home.
+WALK_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "Library", "site-packages",
+             "tests", "fixtures", "scratch", "scratchpad"}
+# Followed below the depth limit: they only hold units, and `<repo>/skills/<unit>` or `<repo>/plugins/<p>/skills/<unit>`
+# lies deeper than the session-start walk goes, so a unit nobody had registered was overdue for months unseen.
+WALK_CONTAINERS = ("skills", "plugins")
+UNIT_KEYS = {"name", "kind", "tier", "last_checked", "next_due"}
+
+
 def looks_like_unit(f: Path) -> bool:
-    """False for another tool's output that happens to be called evergreen.json: one such file (`files` was a count)
-    ended the whole audit. A file that does not parse stays in, so the audit reports the broken unit."""
+    """False for another tool's file that happens to be called evergreen.json (a results file whose `files` was a count,
+    a test's parameter table). A file that does not parse stays in, so the audit reports the broken unit."""
     try:
         st = json.loads(f.read_text(encoding="utf-8"))
     except Exception:
         return True
-    return isinstance(st, dict) and isinstance(st.get("files") or {}, dict)
+    return isinstance(st, dict) and isinstance(st.get("files") or {}, dict) and bool(UNIT_KEYS & st.keys())
+
+
+def is_packaged_copy(d: Path) -> bool:
+    """`directory/skills/x` beside `skills/x` in one checkout: a package built from the unit, not a second unit."""
+    d = d.resolve()
+    root = _checkout_root(d)
+    rel = d.relative_to(root).parts if root else ()
+    if len(rel) < 3:
+        return False
+    try:
+        name, source = (json.loads((p / "evergreen.json").read_text(encoding="utf-8")).get("name") for p in (d, root.joinpath(*rel[1:])))
+    except (OSError, ValueError, AttributeError):
+        return False
+    return bool(name) and name == source
 
 
 def discover(roots: list[Path], max_depth: int = 4) -> list[Path]:
     found: dict[str, Path] = {}
-    for u in load_registry().get("units", []):
+    reg = load_registry()
+    for u in reg.get("units", []):
         if not u.get("path"):
             continue
         p = Path(u["path"])
         p = main_checkout_twin(p) or p  # entries registered from a worktree before L-052
         if (p / "evergreen.json").exists():
             found[str(p.resolve())] = p
-    skip = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "Library", "site-packages"}
     for root in roots:
         root = Path(root)
         base_depth = len(root.parts)
@@ -970,15 +1024,24 @@ def discover(roots: list[Path], max_depth: int = 4) -> list[Path]:
             if ".git" in filenames and Path(dirpath) != root and is_linked_worktree(Path(dirpath)):  # a stale copy of a unit, not a unit; walking from inside one still works
                 dirnames[:] = []
                 continue
-            dirnames[:] = [x for x in dirnames if (x not in skip and not x.startswith(".")) or x in (".claude", ".agents")]
-            if Path(dirpath).name == "evals":
-                dirnames[:] = [x for x in dirnames if x != "fixtures"]  # eval fixtures carry frozen due dates and were queued for refresh
-            if len(Path(dirpath).parts) - base_depth >= max_depth:
-                dirnames[:] = []
-            if "evergreen.json" in filenames and looks_like_unit(Path(dirpath) / "evergreen.json"):
-                p = Path(dirpath)
+            p = Path(dirpath)
+            dirnames[:] = [x for x in dirnames if (x not in WALK_SKIP and not x.startswith(".")) or x in (".claude", ".agents")]
+            if len(p.parts) - base_depth >= max_depth and p.name not in WALK_CONTAINERS:
+                dirnames[:] = [x for x in dirnames if x in WALK_CONTAINERS]
+            if "evergreen.json" in filenames and looks_like_unit(p / "evergreen.json") and not is_packaged_copy(p):
                 found.setdefault(str(p.resolve()), p)
-    return list(found.values())
+    ignored = set(reg.get("ignored") or [])
+    return [p for k, p in found.items() if k not in ignored]
+
+
+def unregistered(units: list[Path]) -> list[Path]:
+    """Units only an audit started in this folder can see: not in the registry, and not under a root every audit scans."""
+    reg = load_registry()
+    known = {str(Path(u["path"]).resolve()) for u in reg.get("units", []) if u.get("path")}
+    home = evergreen_home()
+    always = [r.resolve() for r in (plugin_root(), home, Path.home() / ".claude" / "skills", Path.home() / ".agents" / "skills")]
+    return [p for p in units if str((main_checkout_twin(p) or p).resolve()) not in known
+            and not any(p.resolve().is_relative_to(r) for r in always)]
 
 
 # ---------- codemaps ----------
@@ -2166,79 +2229,76 @@ def cmd_status(a):
 
 def cmd_audit(a):
     roots = [Path(r) for r in a.roots] if a.roots else default_roots()
-    brief_seen, brief_hidden = set(), 0
+    brief: dict[str, bool] = {}  # session-start line -> False when the unit is due
     units = discover(roots, max_depth=2) if (getattr(a, "brief", False) and not a.roots) else discover(roots)  # hook: shallow walk, 15 s budget
-    rows, stale, problems, failing, claim_units, consolidate_units = [], 0, 0, 0, 0, 0
+    rows, stale, problems, failing, claim_units, consolidate_units, broken = [], 0, 0, 0, 0, 0, 0
     here, in_place_here = checkout_top(Path.cwd().resolve()), 0  # the repository this session is working in
     fetched: dict = {}
     for d in sorted(units, key=lambda p: str(p).lower()):
         try:
             _, st = load_state(d)
-        except Exception as e:
-            rows.append({"path": str(d), "error": str(e)})
-            continue
-        fr = unit_flags(d, st, freshness(st))
-        pending_worktree_check(d, st, fr)
-        if getattr(a, "fetch", False):
-            # a clone that is behind looks stale although the research was refreshed on another machine and merged
-            remote = origin_state(d, fetched)
-            if remote and str(remote.get("last_checked") or "") > str(st.get("last_checked") or ""):
-                rf = freshness(remote)
-                fr["flags"].append(f"behind-origin:{remote.get('last_checked')}")
-                if fr["status"] == "STALE" and rf["status"] != "STALE":
-                    fr["status"] = "behind"
-                    fr.pop("overdue_days", None)
-        row = {"path": str(d), **fr, "source_state": source_state(d, st), "tests": st.get("tests")}
-        if st.get("kind") == "map":
-            dr = drift(st)
-            row["drift"] = dr
-            if dr.get("stale"):
-                fr["status"] = "STALE"
-                fr["flags"].append(f"drift {dr['commits']}c/{dr['files_pct']}%")
-                row["status"] = "STALE"
-        if a.checks:
-            probs = check_links(d, st) + lint(d, st)
-            row["problems"] = probs
-            problems += len(probs)
-        if fr["status"] == "STALE":
-            stale += 1
-        if (st.get("tests") or {}).get("failing"):
-            failing += 1
-        if fr.get("claims_due"):
-            claim_units += 1
-        if any(f.startswith("consolidate:") for f in fr["flags"]):
-            consolidate_units += 1
-        rows.append(row)
-        if a.json:
-            continue
-        if a.brief:  # the session-start line only carries what needs a decision now; untested and overdue wait for an audit,
-            # and a verify-at-use unit is news only when some of its claims are due
-            # and a changelog edited in place is news only in the repository the session is working in
-            in_place = here is not None and checkout_top(d.resolve()) == here
-            fr["flags"] = [f for f in fr["flags"] if f not in ("untested", "tests-overdue") and not f.startswith(("worth:", "fragments:", "pending-merge:"))
-                           and not (f == "verify-at-use" and not fr.get("claims_due")) and not (f in IN_PLACE_FLAGS and not in_place)]
-            in_place_here += any(f in IN_PLACE_FLAGS for f in fr["flags"])
-        if a.brief and fr["status"] != "STALE" and not fr["flags"]:
-            continue
-        line = status_line(d, st, fr, verbose=a.checks)
-        if a.brief:
-            line = "[evergreen] " + line
-            if line in brief_seen:  # the same unit found under two roots
+            fr = unit_flags(d, st, freshness(st))
+            pending_worktree_check(d, st, fr)
+            if getattr(a, "fetch", False):
+                # a clone that is behind looks stale although the research was refreshed on another machine and merged
+                remote = origin_state(d, fetched)
+                if remote and str(remote.get("last_checked") or "") > str(st.get("last_checked") or ""):
+                    rf = freshness(remote)
+                    fr["flags"].append(f"behind-origin:{remote.get('last_checked')}")
+                    if fr["status"] == "STALE" and rf["status"] != "STALE":
+                        fr["status"] = "behind"
+                        fr.pop("overdue_days", None)
+            row = {"path": str(d), **fr, "source_state": source_state(d, st), "tests": st.get("tests")}
+            if st.get("kind") == "map":
+                dr = drift(st)
+                row["drift"] = dr
+                if dr.get("stale"):
+                    fr["status"] = "STALE"
+                    fr["flags"].append(f"drift {dr['commits']}c/{dr['files_pct']}%")
+                    row["status"] = "STALE"
+            if a.checks:
+                probs = check_links(d, st) + lint(d, st)
+                row["problems"] = probs
+                problems += len(probs)
+            if fr["status"] == "STALE":
+                stale += 1
+            if (st.get("tests") or {}).get("failing"):
+                failing += 1
+            if fr.get("claims_due"):
+                claim_units += 1
+            if any(f.startswith("consolidate:") for f in fr["flags"]):
+                consolidate_units += 1
+            rows.append(row)
+            if a.json:
                 continue
-            brief_seen.add(line)
-            if len(brief_seen) > BRIEF_UNIT_LINES:
-                brief_hidden += 1
+            if a.brief:  # the session-start line only carries what needs a decision now; untested and overdue wait for an audit,
+                # and a verify-at-use unit is news only when some of its claims are due
+                # and a changelog edited in place is news only in the repository the session is working in
+                in_place = here is not None and checkout_top(d.resolve()) == here
+                fr["flags"] = [f for f in fr["flags"] if f not in ("untested", "tests-overdue") and not f.startswith(("worth:", "fragments:", "pending-merge:"))
+                               and not (f == "verify-at-use" and not fr.get("claims_due")) and not (f in IN_PLACE_FLAGS and not in_place)]
+                in_place_here += any(f in IN_PLACE_FLAGS for f in fr["flags"])
+            if a.brief and fr["status"] != "STALE" and not fr["flags"]:
                 continue
-        print(line)
-        if a.checks:
-            for p in row.get("problems", []):
-                print(f"    - {p}")
+            line = "\n".join([status_line(d, st, fr, verbose=a.checks), *(f"    - {p}" for p in row.get("problems", []))])
+            if a.brief:
+                brief.setdefault("[evergreen] " + line, fr["status"] != "STALE")  # the same unit under two roots is one line
+            else:
+                print(line)
+        except Exception as e:  # one bad file ended the table twice in one day, and hid every unit after it
+            broken += 1
+            rows.append({"path": str(d), "error": f"{type(e).__name__}: {e}"})
+            if not a.json:
+                print(("[evergreen] " if a.brief else "") + f"{d}: evergreen.json cannot be audited ({type(e).__name__}: {e})")
     if a.json:
         print(json.dumps({"home": str(evergreen_home()), "stale": stale, "units": rows}, indent=2))
         return
     if a.brief:
-        if brief_hidden:
-            print(f"[evergreen] +{brief_hidden} more unit line(s); evergreen-audit lists them all.")
+        lines = sorted(brief, key=brief.get)  # due units first: in name order the cut below hid all of them behind flagged ones
+        for line in lines[:BRIEF_UNIT_LINES]:
+            print(line)
+        if len(lines) > BRIEF_UNIT_LINES:
+            print(f"[evergreen] +{len(lines) - BRIEF_UNIT_LINES} more unit line(s); evergreen-audit lists them all.")
         if stale:
             print(f"[evergreen] {stale} unit(s) due for refresh. Do the user's task first, then run evergreen-refresh in this session.")
         if claim_units:
@@ -2256,10 +2316,21 @@ def cmd_audit(a):
         return
     print(f"-- {len(units)} unit(s), {stale} stale" + (f", {problems} problem(s)" if a.checks else "")
           + (f", {failing} with failing tests" if failing else "") + (f", {claim_units} with claims due" if claim_units else "")
-          + (f", {consolidate_units} due for consolidation" if consolidate_units else "") + f", home {evergreen_home()}")
+          + (f", {consolidate_units} due for consolidation" if consolidate_units else "") + (f", {broken} unreadable" if broken else "")
+          + f", home {evergreen_home()}")
+    new = unregistered(units)
+    if new and a.register:
+        for d in new:
+            register(d, load_state(d)[1])
+        left = unregistered(units)  # register() refuses scratch copies
+        print(f"   registered {len(new) - len(left)}: {', '.join(d.name for d in new if d not in left)}")
+        new = left
+    if new:
+        print(f"   {len(new)} not in the registry, so a session started in another folder never hears that they are due "
+              f"(`audit --register` adds them, `unregister <unit>` leaves one out for good): {', '.join(d.name for d in new)}")
     if not units:
         print("   (no units found; run `evergreen.py register <unit>` or `init`)")
-    if a.strict and (stale or problems):
+    if a.strict and (stale or problems or broken):
         sys.exit(1)
 
 
@@ -3322,9 +3393,19 @@ def cmd_register(a):
 
 
 def cmd_unregister(a):
+    if a.gone:
+        gone, backup = unregister_gone(a.dry_run)
+        for p in gone:
+            print(f"{'would drop' if a.dry_run else 'dropped'} {p}")
+        print(f"{len(gone)} entr{'y' if len(gone) == 1 else 'ies'} whose folder is gone" + (f"; previous registry kept as {backup}" if backup else ""))
+        return
+    if not a.unit:
+        sys.exit("unregister needs a unit, or --gone for every entry whose folder was deleted")
     d = unit_dir(a.unit)
     if unregister(d):
         print(f"unregistered {d}")
+    elif (d / "evergreen.json").exists():
+        print(f"{d} was not in the registry; the audit leaves it out from now on (`register` brings it back)")
     else:
         sys.exit(f"not registered: {d} (paths must match registry.json exactly)")
 
@@ -3418,6 +3499,7 @@ def main(argv=None):
     s = sp.add_parser("audit", parents=[common]); s.add_argument("--brief", action="store_true"); s.add_argument("--json", action="store_true")
     s.add_argument("--checks", action="store_true", help="also run links + lint per unit"); s.add_argument("--roots", nargs="*")
     s.add_argument("--fetch", action="store_true", help="fetch each unit's clone and flag behind-origin when the default branch was refreshed later")
+    s.add_argument("--register", action="store_true", help="add the units found here that the registry does not list")
     s.set_defaults(fn=cmd_audit)
     for name, fn in (("next", cmd_next), ("checked", cmd_checked)):
         s = sp.add_parser(name, parents=[common]); s.add_argument("unit"); s.add_argument("--m", type=float, default=None, help="change magnitude 0..1; omit for a failed refresh")
@@ -3493,7 +3575,9 @@ def main(argv=None):
     s.add_argument("paths", nargs="+"); s.add_argument("--days", type=int, default=120); s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_stale_rules)
     s = sp.add_parser("register", parents=[common]); s.add_argument("unit"); s.set_defaults(fn=cmd_register)
-    s = sp.add_parser("unregister", parents=[common]); s.add_argument("unit"); s.set_defaults(fn=cmd_unregister)
+    s = sp.add_parser("unregister", parents=[common]); s.add_argument("unit", nargs="?"); s.set_defaults(fn=cmd_unregister)
+    s.add_argument("--gone", action="store_true", help="drop every entry whose folder was deleted (registry.json is copied first)")
+    s.add_argument("--dry-run", action="store_true", help="with --gone: list them, change nothing")
     s = sp.add_parser("bump", parents=[common]); s.add_argument("unit"); s.add_argument("--learnings", action="store_true")
     s.add_argument("--changes", action="store_true"); s.add_argument("--research", action="store_true"); s.add_argument("--tests", action="store_true")
     s.add_argument("--no-notify", action="store_true"); s.set_defaults(fn=cmd_bump)
