@@ -404,6 +404,31 @@ class Freshness(unittest.TestCase):
     def test_none_tier_na(self):
         self.assertEqual(eg.freshness(state("none"), NOW)["status"], "n/a")
 
+    def test_a_date_counts_even_when_verify_at_use_is_set(self):
+        # fifteen hand-written units had both; the audit called them n/a, eight of them weeks past their date
+        st = state("fast", 14, verify_at_use=True, next_due="2026-08-20", volatile_claims=["a claim"])
+        fr = eg.freshness(st, NOW)
+        self.assertEqual((fr["status"], fr["claims_due"], fr["flags"]), ("STALE", 1, ["verify-at-use"]))
+        self.assertGreater(fr["overdue_days"], 0)
+        st["next_due"] = "2026-09-20"
+        self.assertEqual(eg.freshness(st, NOW)["status"], "fresh")
+        st["next_due"] = None  # what the interval rule writes when it stops the schedule
+        self.assertEqual(eg.freshness(st, NOW)["status"], "n/a")
+
+    def test_lint_reads_the_state_file(self):
+        self.assertEqual(eg.state_problems(state("fast", 14, next_due="2026-09-20")), [])
+        self.assertEqual(eg.state_problems(state("fast", 3, verify_at_use=True, next_due=None, volatile_claims=[
+            "a plain string", {"claim": "never stamped"}, {"claim": "stamped, with a note", "checked": "2026-08-20", "repro": "x"}])), [])
+        bad = state("medium", 14, verify_at_use=True, next_due="2026-09-20", volatile_claims=[
+            {"claim": "dated under other names", "last": "2026-08-20", "every_days": 14}])
+        bad["history"] = [{"date": "2026-08-01", "m": "major"}, {"date": "2026-08-02", "m": 2}, {"date": "2026-08-03", "m": 1},
+                          {"date": "2026-08-04", "m": None}]
+        notes = eg.state_problems(bad)
+        self.assertEqual(len(notes), 5, notes)
+        for part in ("tier 'medium' is unknown", "verify_at_use and next_due are both set", "claim 1 has no readable `checked` date",
+                     "last, every_days", "2026-08-01 has magnitude 'major'", "2026-08-02 has magnitude 2"):
+            self.assertTrue(any(part in n for n in notes), (part, notes))
+
     def test_test_flags_never_change_status(self):
         st = state("moderate", 30)
         st["next_due"] = "2026-09-20"
