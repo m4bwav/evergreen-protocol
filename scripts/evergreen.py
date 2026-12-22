@@ -666,6 +666,9 @@ def compute_next(st: dict, m: float | None, now: datetime, contradiction: bool =
 # checked + recheck_days is today or earlier. Step 0 of a verify-at-use unit re-checks only the due claims, then
 # stamps them (`claims <unit> --stamp due`), so verifying at use costs a search per due claim, not per claim.
 
+CLAIM_KEYS = ("claim", "checked", "recheck_days", "check", "expect")  # what this script reads; other keys are notes
+
+
 def claim_text(c) -> str:
     return str(c.get("claim") or "") if isinstance(c, dict) else str(c)
 
@@ -723,9 +726,10 @@ def freshness(st: dict, now: datetime | None = None) -> dict:
         return out
     if st.get("verify_at_use"):
         out["flags"].append("verify-at-use")
-        out["status"] = "n/a"
         out["claims_due"] = claims_due(st, now)  # what Step 0 re-checks at the next use
-        return out
+        if not st.get("next_due"):  # the rule clears the date when it stops a schedule; a date still in the file counts
+            out["status"] = "n/a"
+            return out
     if st.get("tier") == "none":
         out["status"] = "n/a"
         return out
@@ -1332,8 +1336,30 @@ def frontmatter_problems(path: Path) -> list[str]:
     return out
 
 
-def lint(d: Path, st: dict) -> list[str]:
+def state_problems(st: dict) -> list[str]:
+    """Values in evergreen.json that the rule or the audit cannot use, so a unit looks looked after and is not. `init`
+    writes none of them; files written by hand had all four."""
     notes = []
+    if st.get("tier") not in TIERS:
+        notes.append(f"evergreen.json: tier '{st.get('tier')}' is unknown (one of {', '.join(TIERS)}); it gets the bounds of "
+                     "moderate and never changes tier")
+    if st.get("verify_at_use") and st.get("next_due"):
+        notes.append("evergreen.json: verify_at_use and next_due are both set, and the next refresh would clear the date. "
+                     "Keep the schedule with verify_at_use false (a refresh re-checks the claims), or set next_due to null")
+    for i, c in enumerate(st.get("volatile_claims") or [], 1):
+        extra = [k for k in c if k not in CLAIM_KEYS] if isinstance(c, dict) else []
+        if extra and parse_when(c.get("checked")) is None:
+            notes.append(f"evergreen.json: claim {i} has no readable `checked` date, so it is due at every use; it has "
+                         f"{', '.join(extra)}, which nothing reads (the names are checked and recheck_days)")
+    for h in st.get("history") or []:
+        m = h.get("m") if isinstance(h, dict) else None
+        if m is not None and not (isinstance(m, (int, float)) and 0 <= m <= 1):
+            notes.append(f"evergreen.json: history {h.get('date')} has magnitude {m!r}; it is a number from 0 to 1")
+    return notes
+
+
+def lint(d: Path, st: dict) -> list[str]:
+    notes = state_problems(st)
     files = unit_files(d, st)
     main = files.get("main")
     if main and main.exists():

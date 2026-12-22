@@ -7,12 +7,12 @@ Lessons about the owner's preferences or environments belong in `profile/`, not 
 ## Active
 
 ### L-20261221-1 · 2026-12-21 · A unit that is not in the registry is overdue in silence
-- Trigger: ten units of one plugin, six of another and four more were 10 to 64 days overdue on 2026-12-21 although the sweeps of 2026-12-18 and 2026-12-21 had both ended with nothing due
+- Trigger: ten units of one plugin, six of another and four more were 10 to 64 days overdue on 2026-12-21 although the sweeps of 2026-12-18 and 2026-12-21 had both ended with nothing due; one day later fifteen units whose hand-written evergreen.json set both `verify_at_use` and `next_due` turned up as `n/a`, eight of them 2 to 62 days past that date
 - Hypothesis: nothing registers a unit that only exists on disk, a refresh run in a worktree used to register the worktree's path, which was later deleted, and the shallow walk of the session-start audit does not reach `<repo>/skills/<unit>`
-- Rule: end a sweep on the full `audit`, not on `audit --brief`, and register or unregister every unit its closing line names
-- Evidence: registry copies of 2026-10-15 (three of them listed at worktree paths) and 2026-11-03 (gone)
-- Scope: scripts/evergreen.py (discover, audit), evergreen-audit
-- Status: active · helpful 0 · harmful 0 · last_confirmed 2026-12-21
+- Rule: end a sweep on the full `audit`, not on `audit --brief`, and register or unregister every unit its closing line names. Once per sweep compare the audit's list with the `next_due` dates in the files themselves: a status can hide a date
+- Evidence: C-20261222-1; registry copies of 2026-10-15 (three of them listed at worktree paths) and 2026-11-03 (gone)
+- Scope: scripts/evergreen.py (discover, audit, freshness), evergreen-audit
+- Status: active · helpful 1 · harmful 0 · last_confirmed 2026-12-22
 
 ### L-045 · 2026-11-07 · Under WSL2 `claude plugin eval` 2.1.316 every Bash call returned exit 1, so Bash graders count 0
 - Trigger: editwright action-4 and pixelwright action-1 scored "Bash called 0x" in both arms; a kept trace showed Bash calls (`ls -la`, `cat`) whose results all read "Exit code 1" with normal output.
