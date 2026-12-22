@@ -2022,7 +2022,7 @@ def add_parsers(sp, common):
     s.add_argument("--out", metavar="DIR", help="where --ab and --probe write transcripts and aggregate-result.json")
     s.add_argument("--model", help="model for --ab and --probe runs")
     s.add_argument("--var", action="append", metavar="NAME=VALUE", help="value for an evidence placeholder such as <vault> (repeatable)")
-    s.add_argument("--blind", action="store_true", help="--bare runs: no user CLAUDE.md in either arm (needs ANTHROPIC_API_KEY)")
+    s.add_argument("--blind", action="store_true", help="--bare runs: no hooks, no CLAUDE.md of any kind in either arm (needs ANTHROPIC_API_KEY)")
     s.add_argument("--concurrency", type=int, default=3, help="parallel runs for --ab (default 3)")
     s.add_argument("--set", choices=MANUAL_VERDICTS, help="record a person's ruling for one skill (with --why, and --replaced-by for SUPERSEDED)")
     s.add_argument("--why", help="the reason for --set")

@@ -335,6 +335,7 @@ Active entries were over 25. Their rules now live in the scripts, the docs or th
 ### L-027 · 2026-09-30 · `--setting-sources project` drops user skills, plugins and auto memory but still loads the user's CLAUDE.md; `--bare` needs an API key (`headless-arms-share-user-claude-md`)
 - Trigger: a three-line probe from an empty temp folder (Claude Code 2.1.281, haiku): with `--setting-sources project` the skill listing held only built-ins and the model saw the user's global CLAUDE.md rule; with `--disable-slash-commands` the listing was empty; `--bare` answered "Not logged in" on an OAuth login
 - Hypothesis: setting sources govern settings files, not CLAUDE.md discovery; `--bare` skips discovery but also OAuth
+- Correction 2026-12-22: `--setting-sources project` does drop `~/.claude/CLAUDE.md` as user memory. It came back as a project file, because the temp folder on Windows lies under the home folder and Claude Code reads every folder above the run. The runs now exclude those files (scripts/evergreen_ab.py, `ancestor_excludes`); harvest harness-eval
 - Rule: run both A/B arms with `--setting-sources project` and record that the user's CLAUDE.md loads in both (fair, not blind); offer `--blind` (`--bare`) only when ANTHROPIC_API_KEY is set; never copy credentials into a temp config folder to get isolation
 - Evidence: the probe outputs in this session; `evergreen_ab.isolation_args` and the `isolation` field of aggregate-result.json
 - Scope: plugin (TESTING.md §6, §8; `scripts/evergreen_ab.py`)

@@ -12,8 +12,12 @@
 
 Both arms run with `--setting-sources project` and `--no-session-persistence`: no user skills, plugins or auto
 memory, and no transcript left behind to count as use. The with arm adds the skill (`--plugin-dir` for a skill inside
-a plugin, else a copy under the run folder's .claude/skills). The user's own CLAUDE.md still loads in both arms;
-`--blind` uses `--bare` instead, which needs ANTHROPIC_API_KEY. Pure standard library.
+a plugin, else a copy under the run folder's .claude/skills). Claude Code also reads CLAUDE.md, AGENTS.md and
+.claude/rules from every folder above the run folder, and on Windows the temp folder lies inside the home folder, so
+the person's own instructions reached both arms; `claudeMdExcludes` now names those files, and the run folder's own
+still load. `--blind` uses `--bare` instead, which needs ANTHROPIC_API_KEY. Pure standard library.
+harvestwright: harness-eval https://github.com/ashishpatel26/harness-eval tier - 2026-12-22 (instructions leak in
+through the parent folders)
 """
 from __future__ import annotations
 
@@ -166,8 +170,31 @@ def environment_fault(res: dict, arm: str, name: str) -> str | None:
     return None
 
 
-def isolation_args(blind: bool) -> list[str]:
-    return ["--bare"] if blind else ["--setting-sources", "project"]
+ISOLATION = "--setting-sources project, instruction files above the run folder excluded"
+ANCESTOR_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/CLAUDE.md", ".claude/AGENTS.md",
+                  ".claude/rules")
+
+
+def ancestor_excludes(run: Path) -> list[str]:
+    """`claudeMdExcludes` patterns for the instruction files in the folders above `run`, never those inside it. Both
+    spellings of the path count (Windows gives the temp folder a short name, macOS a symlink), and a character that
+    is glob syntax in a folder name becomes `?`: a rules pattern under `C:/Users/a (b)` matched nothing."""
+    out = []
+    for base in dict.fromkeys((Path(os.path.abspath(run)), run.resolve())):
+        for folder in base.parents:
+            for rel in ANCESTOR_FILES:
+                p = folder / rel
+                if p.exists():
+                    out.append(re.sub(r"[\[\]{}()!*?+@]", "?", p.as_posix()) + ("/**" if p.is_dir() else ""))
+    return list(dict.fromkeys(out))
+
+
+def isolation_args(blind: bool, run: Path) -> list[str]:
+    if blind:
+        return ["--bare"]
+    excludes = ancestor_excludes(run)
+    return ["--setting-sources", "project"] + (
+        ["--settings", json.dumps({"claudeMdExcludes": excludes})] if excludes else [])
 
 
 # ---------- the knowledge probe ----------
@@ -241,7 +268,7 @@ def probe(skill_dir: Path, unit: Path | None, prompt: str | None = None, out: st
     task = UNRESOLVED.sub(lambda m: f"the {m.group(0)[1:-1]} folder", task)
     anchors = key_anchors(body, name)
     work = Path(tempfile.mkdtemp(prefix="run-"))
-    extra = isolation_args(blind) + ["--disable-slash-commands", "--max-turns", "2", "--tools", ""]
+    extra = isolation_args(blind, work) + ["--disable-slash-commands", "--max-turns", "2", "--tools", ""]
     if model:
         extra += ["--model", model]
     raw, secs, _ = run_claude(PROBE_ASK.format(task=task), work, extra, timeout=600)
@@ -460,8 +487,8 @@ def one_run(case: dict, arm: str, n: int, skill_dir: Path, name: str, evals_home
             variables: dict[str, str], model: str | None, blind: bool) -> dict:
     run = Path(tempfile.mkdtemp(prefix="run-"))
     base = prepare(case, evals_home, run)
-    extra = isolation_args(blind) + ["--max-turns", str(case.get("max_turns") or MAX_TURNS.get(case["kind"], 20)),
-                                     "--allowedTools", *(case.get("allowed_tools") or TOOLS.get(case["kind"], TOOLS["action"]) + list(case.get("tools") or []))]
+    extra = isolation_args(blind, run) + ["--max-turns", str(case.get("max_turns") or MAX_TURNS.get(case["kind"], 20)),
+                                          "--allowedTools", *(case.get("allowed_tools") or TOOLS.get(case["kind"], TOOLS["action"]) + list(case.get("tools") or []))]
     if model:
         extra += ["--model", model]
     if arm == "with":
@@ -541,11 +568,15 @@ def run_ab(skill_dir: Path, unit: Path | None, runs: int = 3, case_glob: str | N
                      else "pass" if r["passed"] else "fail")
             print(f"  {cid:24} {arm:7} {state}{' (skill fired)' if r.get('skill_fired') else ''}  "
                   f"{r['durationSeconds']}s ${r['costUsd']:.2f}" + (f"  ({r['environment']})" if r.get("environment") else ""))
+    isolation = "--bare (blind)" if blind else ISOLATION
     agg = {"suite": {"ablation": "with-without", "harness": "evergreen.py worth --ab (claude -p, stream-json)",
-                     "isolation": "--bare (blind)" if blind else "--setting-sources project (the user's CLAUDE.md loads in both arms)",
+                     "isolation": isolation,
                      "skill": name, "runs": runs},
            "startedAt": started, "cases": []}
     notes = []
+    before = ((old_agg or {}).get("suite") or {}).get("isolation")
+    if before and before != isolation:
+        notes.append(f"the runs already in {dest.name} were isolated another way ({before}); run both arms again before comparing")
     for c in cases:
         w, wo = results.get((c["id"], "with"), []), results.get((c["id"], "without"), [])
         agg["cases"].append({"name": c["id"], "arms": {"with": w, "without": wo}})
