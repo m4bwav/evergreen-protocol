@@ -11,7 +11,7 @@ wrap-up turns into durable improvements, each with an ID the agent cites while i
   C  corrections   user turns after the first that read as a correction, a restated rule, or a preference,
                   and every message typed mid-turn (queued while the agent worked)
   D  denials       tool calls the user or a permission rule refused (a preference, or a route to avoid)
-  E  errors        failed tool calls grouped by tool and first line, with how often, whether a retry followed, and
+  E  errors        failed tool calls grouped by tool and first line, with how often, whether the same job was tried again, and
                   the later call that did the job (`worked:`), which is the rule to write down
   R  repeats       shell command shapes run three or more times (script or alias candidates), exact repeats twice
   T  token sinks   the largest tool results (a filter, a narrower read or a script would have cost less)
@@ -39,7 +39,6 @@ import sys
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
 
 SHELL_TOOLS = ("Bash", "PowerShell")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -318,13 +317,12 @@ def harvest(path: Path, top: int = 8) -> dict:
                 user_turns += 1
                 if user_turns > 1 and CORRECTION_RE.search(text):
                     corrections.append(re.sub(r"\s+", " ", text)[:220])
-    # a retry: the same tool called again right after its error
+    # a retry: a later call that tried the same job again, passing or not
     for i, c in enumerate(order):
         if c["key"] is None:
             continue
         e = errors[c["key"]]
-        if i + 1 < len(order) and order[i + 1]["name"] == c["name"]:
-            e["retried"] = True
+        e["retried"] = e["retried"] or bool(tries_after(order, i))
         worked = worked_after(order, i)
         if worked and e.get("worked", SAME_CALL) == SAME_CALL:  # a changed call says more than the same one passing later
             e["worked"], e["example"] = worked, summarize_input(c["name"], c["input"])
@@ -439,12 +437,11 @@ def summarize_input(name: str, inp: dict) -> str:
 WORKED_WINDOW = 8  # how many later calls of the same tool may still be the retry of a failed one
 # The error blames a name in the call (so a respelled or relocated name is the fix), or the text of the call itself.
 ABSENT_RE = re.compile(r"not found|no such|cannot find|could not find|cannot open|does not exist|doesn't exist|doesn't have|unknown|unrecogni[sz]ed|"
-                       r"invalid|missing|is not a|did you mean|cannot be found|404", re.I)
-MALFORMED_RE = re.compile(r"syntax ?error|indentation ?error|unterminated|never closed|unexpected|parse error|introduced new syntax", re.I)
-# Flags that make a command report, narrow or undo instead of doing its job.
-SIDE_FLAGS = {"help", "h", "version", "V", "dry-run", "check", "list", "status", "abort", "quit", "skip", "continue", "collect-only",
-              "k", "filter", "lf", "last-failed", "ignore", "deselect", "exclude", "syntax-check", "noop"}
-TUNING_RE = re.compile(r"port|timeout|limit|max|retries|jobs|workers|memory|depth|offset", re.I)
+                       r"invalid|missing|is not a|did you mean|cannot be found|could not read|enoent|404", re.I)
+MALFORMED_RE = re.compile(r"syntax ?error|indentation ?error|unterminated|never closed|unexpected (?:token|eof|end|indent|character|identifier|string|symbol|keyword)|parse error|introduced new syntax", re.I)
+# A setting of how the job runs, and an error that asks for another value of it.
+TUNING_RE = re.compile(r"(?<![A-Za-z])(?:port|timeout|limit|max|retries|jobs|workers|depth|offset)(?![A-Za-z])", re.I)
+TUNE_ERROR_RE = re.compile(r"in use|EADDRINUSE|EACCES|timed? ?out|limit|too (?:many|large|long)|exceed", re.I)
 
 
 def _one_slip(a: str, b: str) -> bool:
@@ -461,9 +458,11 @@ def _one_slip(a: str, b: str) -> bool:
 
 
 def _same_place(a: str, b: str, error: str) -> bool:
-    """One file or name under another folder, when the error says the first was not there."""
-    x, y = (re.split(r"[\\/]", v.rstrip("\\/")) for v in (a, b))
-    return bool(ABSENT_RE.search(error)) and x[-1] == y[-1] != "" and (len(x) > 1 or len(y) > 1)
+    """One file or address with folders added or dropped, when the error says the first was not there. A swapped folder
+    does not count: packages/core/README.md and packages/ui/README.md are two files."""
+    x, y = sorted(([p for p in re.split(r"[\\/]", v) if p not in ("", ".", "~")] for v in (a, b)), key=len)
+    rest = iter(y)
+    return bool(x) and x[-1] == y[-1] and bool(ABSENT_RE.search(error)) and all(p in rest for p in x)
 
 
 def _segments(cmd: str) -> tuple[list[list[str]], list[str]]:
@@ -475,26 +474,21 @@ def _segments(cmd: str) -> tuple[list[list[str]], list[str]]:
             segs.append([])
         elif not re.fullmatch(r"\d*>&\d", w):
             segs[-1].append(w)
-    for s in segs:
-        while s and re.fullmatch(r"\w+=\S*", s[0]):  # NAME=value before the program
-            s.pop(0)
-    if len(segs) > 1 and segs[0][:1] == ["cd"] and ops[0] in ("&&", ";", "\n"):
-        segs, ops = segs[1:], ops[1:]
     return segs, ops
 
 
-def _same_command(a: list[str], b: list[str], error: str) -> bool:
-    """Whether command b does what command a failed to do. The program and every plain word must be the same, or be a
-    correction the error asks for; flags may be added, and dropped or changed only where the error names them."""
-    if not a or not b:
-        return a == b
-    prog = [re.sub(r"(\.exe|[\d.]+)$", "", re.split(r"[\\/]", w[0].strip("\"'"))[-1]) for w in (a, b)]
-    if prog[0] != prog[1]:
-        return False
+def _names(error: str, word: str) -> bool:
+    return re.search(r"(?<![\w-])" + re.escape(word) + r"(?!\w)", error) is not None
 
-    def split(words: list[str]) -> tuple[list[str], dict[str, str]]:
-        plain, flags, last = [], {}, None
-        for w in words[1:]:
+
+def _same_command(a: list[str], b: list[str], error: str) -> bool:
+    """Whether command b does what command a failed to do. Every difference must be one the error asks for: a variable
+    it names, a misspelt or misplaced word, a flag it blames, a port or a limit it complains about."""
+    def split(words: list[str]) -> tuple[dict, str, list[str], dict[str, str]]:
+        env, plain, flags, last = {}, [], {}, None
+        n = next((i for i, w in enumerate(words) if not re.match(r"\w+=", w)), len(words))
+        env = dict(w.split("=", 1) for w in words[:n])
+        for w in words[n + 1:]:
             if re.match(r"--?[A-Za-z]", w):
                 last, _, val = w.partition("=")
                 flags[last] = val
@@ -504,25 +498,22 @@ def _same_command(a: list[str], b: list[str], error: str) -> bool:
             else:
                 plain.append(w)
                 last = None
-        return plain, flags
-    (pa, fa), (pb, fb) = split(a), split(b)
-
-    def named(w: str) -> bool:
-        w = w.strip("\"'").lstrip("-")
-        return bool(w) and any(ABSENT_RE.search(x) and re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", x) for x in error.splitlines())
-    if len(pa) != len(pb) or not all(x == y or _same_place(x, y, error) or (_one_slip(x, y) and named(x)) for x, y in zip(pa, pb)):
+        prog = re.split(r"[\\/]", words[n].strip("\"'"))[-1] if n < len(words) else ""
+        return env, re.sub(r"(\.exe|[\d.]+)$", "", prog), plain, flags
+    (ea, ca, pa, fa), (eb, cb, pb, fb) = split(a), split(b)
+    if ca != cb or len(pa) != len(pb) or any(eb.get(k) != v for k, v in ea.items()) or any(k not in ea and not _names(error, k) for k in eb):
+        return False
+    absent = "\n".join(x for x in error.splitlines() if ABSENT_RE.search(x))
+    if not all(x == y or _same_place(x, y, error) or (_one_slip(x, y) and _names(absent, x.strip("\"'"))) for x, y in zip(pa, pb)):
         return False
     gone, new = [f for f in fa if f not in fb], [f for f in fb if f not in fa]
-    if any(f.lstrip("-") in SIDE_FLAGS or (f == "-n" and prog[0] in ("bash", "sh", "zsh", "make")) for f in new):
-        return False
     letters = "".join(f[1:] for f in fb if not f.startswith("--"))
 
-    def excused(f: str) -> bool:
-        if any(_one_slip(f, g) for g in new) or re.search(r"(?<![\w-])" + re.escape(f) + r"(?!\w)", error):
-            return True
+    def blamed(f: str) -> bool:  # -rP is blamed by an error about -P
         lost = [c for c in f[1:] if c not in letters]
-        return not f.startswith("--") and len(f) <= 5 and all(re.search(rf"(?<![\w-])-{c}(?!\w)", error) for c in lost)
-    return all(excused(f) for f in gone) and all(fa[f] == fb[f] or TUNING_RE.search(f) for f in fa if f in fb)
+        return _names(error, f) or _names(absent, f.lstrip("-")) or (len(f) <= 5 and f[1] != "-" and all(_names(error, "-" + c) for c in lost))
+    return (all(map(blamed, gone)) and len(new) <= len(gone) and not {"--help", "-help", "-h", "--version"} & set(new)
+            and all(fa[f] == fb[f] or (TUNING_RE.search(f) and TUNE_ERROR_RE.search(error)) for f in fa if f in fb))
 
 
 def _same_text(a: str, b: str, error: str) -> bool:
@@ -548,8 +539,13 @@ def same_job(name: str, a: dict, b: dict, error: str = "") -> bool:
         (sa, oa), (sb, ob) = _segments(x), _segments(y)
         if re.search(r"git [a-z-]+ .*", " ".join(sb[-1])) and re.search(r"(?m)^\s*" + re.escape(" ".join(sb[-1])) + r"\s*$", error):
             return sa[-1][:2] == sb[-1][:2]  # the error printed this very command as the fix
-        if len(sb) > len(sa) and set(ob[:len(sb) - len(sa)]) == {"&&"}:
-            sb, ob = sb[len(sb) - len(sa):], ob[len(sb) - len(sa):]  # a step put in front with && keeps the exit code
+        if len(sa) > 1 and sa[0][:1] == ["cd"] and sa[0] == sb[0] and oa[0] == ob[0]:
+            sa, oa, sb, ob = sa[1:], oa[1:], sb[1:], ob[1:]
+        extra = len(sb) - len(sa)
+        if extra > 0 and set(ob[:extra]) == {"&&"}:  # a step put in front with && keeps the exit code
+            if any(p[:1] == ["cd"] for p in sb[:extra]) and not ABSENT_RE.search(error):
+                return False  # the same command in another folder is another job, unless something was missing here
+            sb, ob = sb[extra:], ob[extra:]
         return oa == ob and any(sa) and len(sa) == len(sb) and all(_same_command(p, q, error) for p, q in zip(sa, sb))
     changed = [k for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k) and k != "description"]
     if name in ("Edit", "MultiEdit") and a.get("file_path") == b.get("file_path"):
@@ -558,15 +554,11 @@ def same_job(name: str, a: dict, b: dict, error: str = "") -> bool:
         return bool(pairs[0][0]) and all(within)
     for k in changed:
         x, y = a.get(k), b.get(k)
-        if TUNING_RE.search(k) or isinstance(x if x is not None else y, bool):
+        if (TUNING_RE.search(k) and TUNE_ERROR_RE.search(error)) or (isinstance(y, bool) and _names(error, k)):
             continue
         if not isinstance(x, str) or not isinstance(y, str):
             return False
-        if re.match(r"https?://", x) and re.match(r"https?://", y):
-            u, v = urlsplit(x), urlsplit(y)
-            if (u.netloc, u.query, u.path.rstrip("/").split("/")[-1]) != (v.netloc, v.query, v.path.rstrip("/").split("/")[-1]) or u.path in ("", "/"):
-                return False
-        elif not (_same_place(x, y, error) or _same_text(x, y, error) or (_one_slip(x, y) and ABSENT_RE.search(error))):
+        if not (_same_place(x, y, error) or _same_text(x, y, error) or (_one_slip(x, y) and ABSENT_RE.search(error))):
             return False
     return len(changed) < len(a) or len(a) == 1
 
@@ -589,23 +581,23 @@ def describe_retry(name: str, a: dict, b: dict) -> str:
 SAME_CALL = "the same call, later (something in between fixed it, or it is flaky)"
 
 
+def tries_after(calls: list[dict], i: int) -> list[dict]:
+    """The later calls that tried again what call i failed to do. Only a call sent after the failure was known counts:
+    one sent in the same batch is no retry."""
+    bad = calls[i]
+    later = [c for c in calls[i + 1:] if c["name"] == bad["name"] and c["sent"] > bad["done"]][:WORKED_WINDOW]
+    return [c for c in later if _identical(bad, c) or same_job(bad["name"], bad["input"], c["input"], bad.get("error") or "")]
+
+
+def _identical(a: dict, b: dict) -> bool:
+    x, y = (c["input"].get("command") if c["name"] in SHELL_TOOLS else c["input"] for c in (a, b))
+    return bool(x) and x == y
+
+
 def worked_after(calls: list[dict], i: int) -> str | None:
-    """The later call of the same tool that did the job call i failed to do, or None: the identical call passing wins
-    over a changed one. Only a call sent after the failure was known counts: one sent in the same batch is no retry."""
-    bad, seen, found = calls[i], 0, None
-    for c in calls[i + 1:]:
-        if c["name"] != bad["name"] or c["sent"] < bad["done"]:
-            continue
-        seen += 1
-        key = "command" if bad["name"] in SHELL_TOOLS else None
-        x, y = (d["input"].get(key) if key else d["input"] for d in (bad, c))
-        if not c["err"] and x and x == y:
-            return describe_retry(bad["name"], bad["input"], c["input"])
-        if not c["err"] and found is None and same_job(bad["name"], bad["input"], c["input"], bad.get("error") or ""):
-            found = c["input"]
-        if seen >= WORKED_WINDOW:
-            break
-    return describe_retry(bad["name"], bad["input"], found) if found is not None else None
+    """The try that did the job call i failed to do, or None: the identical call passing wins over a changed one."""
+    passed = sorted((c for c in tries_after(calls, i) if not c["err"]), key=lambda c: not _identical(calls[i], c))
+    return describe_retry(calls[i]["name"], calls[i]["input"], passed[0]["input"]) if passed else None
 
 
 def find_tw() -> Path | None:

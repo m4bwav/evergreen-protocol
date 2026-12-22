@@ -3260,7 +3260,10 @@ class Wrapup(unittest.TestCase):
                     ("python train.py", "RuntimeError: shape", "python train.py 2>&1 | tail -5"),  # the pipe hides the exit code
                     ("make test", "make: *** Error 1", "make test || true"), ("bash x.sh", "line 9: unexpected EOF", "bash -n x.sh"),
                     ("git cherry-pick ab12", "error: hint: git cherry-pick --abort", "git cherry-pick --abort"),
-                    ("gh pr view 41", "error: not found", "gh pr view 42"), ("cargo build --release", "error[E0425]", "cargo build")):
+                    ("gh pr view 41", "error: not found", "gh pr view 42"), ("cargo build --release", "error[E0425]", "cargo build"),
+                    ("cd web && npm test", "1 failed", "cd api && npm test"), ("npm test", "1 failed", "cd ../api && npm test"),
+                    ("ENV=prod ./deploy.sh", "Error: approval required", "ENV=staging ./deploy.sh"), ("npm test", "1 failed", "npm test --workspace=api"),
+                    ("cat core/README.md", "No such file or directory", "cat ui/README.md"), ("tar --lst", "unknown flag: --lst", "tar --help")):
                 self.assertFalse(ewu.same_job("Bash", {"command": bad}, {"command": later}, err), later)
             gone = "File does not exist."
             for tool, a, b, err in (
@@ -3269,9 +3272,15 @@ class Wrapup(unittest.TestCase):
                     ("mcp__db__q", {"db": "x", "sql": "select * from userz"}, {"db": "x", "sql": "select 1 from orders"}, "error: does not exist"),
                     ("WebFetch", {"url": "https://a.example/v1/auth", "prompt": "Sum up"}, {"url": "https://b.example/cats", "prompt": "Sum up"}, "404"),
                     ("Read", {"file_path": "app/settings.py"}, {"file_path": "app/views.py"}, gone),
-                    ("mcp__t__get", {"p": "ops", "id": 88}, {"p": "ops", "id": 89}, "404 Not Found")):
+                    ("mcp__t__get", {"p": "ops", "id": 88}, {"p": "ops", "id": 89}, "404 Not Found"),
+                    ("mcp__t__get", {"p": "ops", "report_id": 7}, {"p": "ops", "report_id": 8}, "over the limit"),
+                    ("mcp__t__ship", {"p": "ops", "dry_run": False}, {"p": "ops", "dry_run": True}, "403")):
                 self.assertFalse(ewu.same_job(tool, a, b, err), (tool, b))
-            self.assertTrue(ewu.same_job("Read", {"file_path": "app/settings.py"}, {"file_path": "conf/settings.py"}, gone))
+            self.assertTrue(ewu.same_job("Read", {"file_path": "app/conf/settings.py"}, {"file_path": "app/settings.py"}, gone))
+            for bad, err, later in (("npm test", "npm error enoent Could not read package.json", "cd web && npm test"),
+                                    ("node seed.js", "Error: DATABASE_URL is not set", "DATABASE_URL=x node seed.js"),
+                                    ("serve --port 80", "EACCES", "serve --port 8080")):
+                self.assertTrue(ewu.same_job("Bash", {"command": bad}, {"command": later}, err), later)
             # sent in the same batch, before the failure was known: not a retry
             h = self._calls(td, [sh("python build.py", "error: boom"), sh("python build.py --all")])
             self.assertNotIn("worked", h["errors"][0])
@@ -3285,6 +3294,8 @@ class Wrapup(unittest.TestCase):
             h = self._calls(td, sh("make a", "error: alpha"), sh("make a"), [("Read", {"file_path": "x"}, None)],
                             sh("curl z", "error: beta"), [("Read", {"file_path": "y"}, None)])
             self.assertEqual({e["line"]: e["retried"] for e in h["errors"]}, {"error: alpha": True, "error: beta": False})
+            h = self._calls(td, sh("pip install psycopg2", "error: pg_config"), sh("pip install requests"))  # the same tool, another job
+            self.assertFalse(h["errors"][0]["retried"])
 
     def _ship_session(self, td, ran_wrapup=False):
         tr = Path(td) / "s.jsonl"
