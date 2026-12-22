@@ -113,7 +113,7 @@ TIERS = {
 TIER_ORDER = ["live", "fast", "moderate", "slow", "glacial"]  # fastest -> slowest; code and none never migrate
 # the interval rule's steps (protocol/INTERVALS.md, protocol 1.11): a major change halves the interval, a change cuts it
 # by a third, a quiet check grows it by a quarter; bench_intervals.py --rule overrides them to score a candidate
-RULE = {"major_div": 2.0, "change_div": 1.5, "quiet_mul": 1.25}
+RULE = {"major_div": 2.0, "change_div": 1.5, "quiet_mul": 1.25, "late_max": 2.0}
 JITTER = 0.15
 BUDGETS = {"main": 200, "main_hard": 500, "learnings": 200, "codemap": 150, "understanding": 60, "tests": 150}
 ID_RE = re.compile(r"(?<![\w.:-])(R-\d{8}-\d+|C-\d{8}-\d+|T-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,})\b")  # `other-unit:L-003` is a qualified cross-unit reference, not checked here
@@ -572,6 +572,16 @@ def compute_next(st: dict, m: float | None, now: datetime, contradiction: bool =
         return st
 
     idx = TIER_ORDER.index(tier) if tier in TIER_ORDER else None
+
+    # A check that came late measured a longer gap than the plan: start from the time that passed, at most late_max times I.
+    prev = parse_when(st.get("last_checked"))
+    if prev and not had_contradiction and not st.get("verify_at_use"):
+        timed = tier == "live" and "T" in str(st["last_checked"])
+        passed = (now - prev).total_seconds() / 86400 if timed else float((now.date() - prev.date()).days)
+        counted = min(passed, RULE["late_max"] * I)
+        if passed >= I + (1 / 24 if timed else 1) and counted > I:
+            report.append(f"{passed:.3g} days passed, not {I:.3g}: counted from {counted:.3g}")
+            I = counted
 
     if had_contradiction:
         I = mn
