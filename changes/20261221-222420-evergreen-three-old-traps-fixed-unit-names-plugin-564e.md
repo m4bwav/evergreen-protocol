@@ -1,4 +1,0 @@
-### C-20261221-6 · 2026-12-21 · Three old traps fixed: unit names, plugin eval folder, half a Maintenance block
-because: L-041, L-037, L-016 (each carried a workaround for two months)
-files: scripts/evergreen.py (load_state, units_named, cases_dir, eval_export, scaffold), scripts/evergreen_probe.py, scripts/test_evergreen.py
-`status`, `checked`, `claims` and every other command that loads a unit take the bare name `audit` prints; a name two units share is refused with both folders. `eval-export` writes the cases of a skill inside a plugin to `<plugin root>/evals/<skill>`, because `claude plugin eval` refuses a folder under `skills/`; cases already in the unit stay in use, and `grader-probe` reads the same place. `init --append-maintenance` adds the Maintenance section to a SKILL.md that already had Step 0.
