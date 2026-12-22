@@ -2284,8 +2284,8 @@ class GitTransport(unittest.TestCase):
         self.assertIn("remote change", log); self.assertIn("L-901", log)
 
 
-class DamagedHistory(unittest.TestCase):
-    """publish.json and merges.json: a file that is there but not usable is never saved over."""
+class DamagedStore(unittest.TestCase):
+    """publish.json, notify.json and merges.json: a file that is there but not usable is never saved over."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -2308,6 +2308,8 @@ class DamagedHistory(unittest.TestCase):
         old = [{"sha": f"s{i}"} for i in range(3)]
         yield (self.home / "publish.json", lambda: es.record_publish({"sha": "new"}), json.dumps({"history": old, "last": old[-1]}, indent=2),
                lambda d: d["history"])
+        yield (self.home / "notify.json", lambda: es.record_send(self.trunk, "h", "smtp", "sent", "s"), json.dumps({"last": old[-1], "log": old}, indent=2),
+               lambda d: d["log"])
         yield self.home / "merges.json", self._merge, json.dumps(old, indent=2), lambda d: d
 
     def _quietly(self, act) -> str:
@@ -2370,6 +2372,49 @@ class DamagedHistory(unittest.TestCase):
         p.write_text("[1]", encoding="utf-8")
         self.assertIn("cannot be read", self._quietly(lambda: self.assertEqual(es.load_publish_state(), {})))
         self.assertEqual(p.read_text(encoding="utf-8"), "[1]")
+
+    def _registry(self, units: str) -> Path:
+        eg._registry_warned = False
+        p = eg.registry_path()
+        p.write_bytes(b'{"contribute": "%s", "units": %s' % (self.answer.encode(), units.encode()))
+        return p
+
+    def test_damaged_registry_sends_nothing_and_says_why_it_asks(self):
+        brief = ["audit", "--brief", "--roots", str(self.trunk)]
+        for self.answer in ("yes", "no"):
+            for units in ("[", '"u"}', '["u"]}'):  # cut off, and two of the wrong type
+                with self.subTest(self.answer, units=units):
+                    before = set(self.home.glob("*.damaged-*"))
+                    p = self._registry(units)
+                    raw = p.read_bytes()
+                    self.assertIn("cannot be used", self._quietly(lambda: self.assertIn("is damaged", capture(brief))))
+                    self.assertEqual(p.read_bytes(), raw)  # a reader, the session-start hook included, moves nothing
+                    self.assertEqual(es.contribute_gate(True), "")
+                    self.assertIn("is damaged", es.contribute_gate(False))
+                    said = self._quietly(lambda: self.assertTrue(eg.register(self.trunk, {"name": "new"})))
+                    kept, = set(self.home.glob("*.damaged-*")) - before
+                    self.assertEqual(kept.read_bytes(), raw)
+                    self.assertIn(kept.name, said)
+                    self.assertEqual([u["name"] for u in eg.load_registry()["units"]], ["new"])
+                    self.assertIsNone(eg.contribute_setting())  # the new registry does not make it a yes, or a silent first question
+                    self.assertEqual(es.contribute_gate(True), "")
+                    self.assertIn("set aside as damaged", capture(brief))
+        eg.set_contribute("no")
+        self.assertEqual((eg.contribute_setting(), capture(brief)), ("no", ""))
+
+    def test_locked_registry_is_neither_asked_about_nor_replaced(self):
+        self.answer = "yes"
+        p = self._registry('[{"name": "u", "path": "x"}]}')
+        raw = p.read_bytes()
+        with unittest.mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "in use")):
+            self.assertEqual((eg.contribute_setting(), es.contribute_gate(True)), ("unknown", ""))
+            self.assertIn("nothing sent", es.contribute_gate(False))
+            self._quietly(lambda: self.assertEqual(capture(["audit", "--brief", "--roots", str(self.trunk)]), ""))
+            self.assertIn("not registered", self._quietly(lambda: self.assertFalse(eg.register(self.trunk, {"name": "new"}))))
+            for save in (lambda: eg.set_contribute("no"), lambda: eg.unregister(self.trunk), eg.unregister_gone):
+                self.assertRaises(PermissionError, save)
+        self.assertEqual(p.read_bytes(), raw)
+        self.assertEqual(eg.contribute_setting(), "yes")
 
 
 import evergreen_worth as ew  # noqa: E402

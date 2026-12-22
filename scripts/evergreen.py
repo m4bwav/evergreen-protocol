@@ -92,6 +92,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import zipfile
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -293,26 +294,120 @@ def uses_path() -> Path:
     return evergreen_home() / "uses.jsonl"
 
 
+# ---------- state files in the store (registry, publish, notify and merges .json) ----------
+# Nothing rebuilds these, so a file that does not parse is kept beside the new one, never saved over.
+
+def read_store(p: Path, empty, ok):
+    """The data in `p`, or `empty` when there is no file yet. ValueError when it is damaged (not JSON, or `ok` says it
+    has another shape); OSError when it cannot be read right now, which says nothing about what is in it."""
+    try:
+        raw = p.read_bytes()
+    except FileNotFoundError:
+        return empty
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("nested too deep") from None
+    if not ok(data):
+        raise ValueError("not the expected kind of data")
+    return data
+
+
+def set_aside(p: Path, why) -> None:
+    """Move a damaged file to `<name>.damaged-<time>` beside it, never over an earlier one, and say so on stderr."""
+    base = f"{p.name}.damaged-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    for n in range(1, 100):
+        kept = p.with_name(base if n == 1 else f"{base}-{n}")
+        try:
+            open(kept, "xb").close()  # claims the name: a rename replaces an existing file on POSIX
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError(f"99 copies named {base}")
+    try:
+        os.replace(p, kept)
+    except OSError:
+        kept.unlink()
+        raise
+    print(f"[evergreen] {p} was damaged ({why}); kept as {kept.name}, starting a new one", file=sys.stderr)
+
+
+def replace_file(p: Path, text: str) -> None:
+    """Write through a temporary file in the same folder, so a crash cannot cut `p`. One exclusive open, not
+    tempfile.mkstemp: on Windows that tries again and again in a folder that refuses new files."""
+    data, tmp = text.encode("utf-8"), p.with_name(f"{p.name}.{os.getpid()}-{time.time_ns()}.tmp")
+    with open(tmp, "xb") as f:
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        except OSError:
+            f.close()
+            tmp.unlink()
+            raise
+    try:
+        os.replace(tmp, p)
+    except OSError:
+        tmp.unlink()
+        raise
+
+
+def update_store(p: Path, empty, ok, change) -> None:
+    """Apply `change` to the data in `p` and save it. The push, mail or merge it records is already done, so a file that
+    cannot be read or written costs the record and a line on stderr (notify.log in a detached run), never the caller."""
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = read_store(p, empty, ok)
+        except ValueError as e:
+            set_aside(p, e)
+            data = empty
+        change(data)
+        replace_file(p, json.dumps(data, indent=2) + "\n")
+    except OSError as e:
+        print(f"[evergreen] this run is not recorded in {p}: {e}", file=sys.stderr)
+
+
 # ---------- registry ----------
 
 def registry_path() -> Path:
     return evergreen_home() / "registry.json"
 
 
-def load_registry() -> dict:
-    p = registry_path()
-    if p.exists():
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {"version": 1, "units": []}
+_registry_warned = False
+
+
+def registry_ok(reg) -> bool:
+    return (isinstance(reg, dict) and isinstance(reg.get("units", []), list) and all(isinstance(u, dict) for u in reg.get("units", []))
+            and isinstance(reg.get("ignored") or [], list))
+
+
+def load_registry(for_update: bool = False) -> dict:
+    """The registry; an empty one when there is none, or (one line on stderr) when it cannot be used. A caller that will
+    save passes for_update: a damaged file is set aside first, and one that cannot be read raises OSError, so that an
+    empty registry is never saved over either."""
+    global _registry_warned
+    p, empty = registry_path(), {"version": 1, "units": []}
+    try:
+        reg = read_store(p, empty, registry_ok)
+    except (OSError, ValueError) as e:
+        if for_update:
+            if isinstance(e, OSError):
+                raise
+            set_aside(p, e)
+        elif not _registry_warned:
+            _registry_warned = True  # one command reads it several times
+            print(f"[evergreen] {p} cannot be used, so no registered unit is known: {e}", file=sys.stderr)
+        return empty
+    reg.setdefault("units", [])
+    return reg
 
 
 def save_registry(reg: dict) -> None:
     p = registry_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    write_lf(p, json.dumps(reg, indent=2, ensure_ascii=False) + "\n")
+    replace_file(p, json.dumps(reg, indent=2, ensure_ascii=False) + "\n")
 
 
 # ---------- contribution choice (PROTOCOL.md section 10) ----------
@@ -322,7 +417,8 @@ def save_registry(reg: dict) -> None:
 # per session; DO_NOT_TRACK=1 (donottrack.sh) and CI=true count as no.
 
 def contribute_setting() -> str | None:
-    """'yes', 'no', or None when the question has not been answered on this install."""
+    """'yes', 'no', None when no answer is on file (never given, or lost: `lost_answer`), or 'unknown' when the registry
+    cannot be read right now. Only 'yes' sends anything, and only None may be asked."""
     env = os.environ.get("EVERGREEN_CONTRIBUTE", "").strip().lower()
     if env in ("yes", "no"):
         return env
@@ -330,12 +426,30 @@ def contribute_setting() -> str | None:
         return "no"
     if os.environ.get("CI", "").strip().lower() in ("1", "true", "yes"):
         return "no"  # a CI runner never answered the question and never contributes
-    v = load_registry().get("contribute")
+    try:
+        v = read_store(registry_path(), {}, registry_ok).get("contribute")
+    except ValueError:
+        v = None
+    except OSError:
+        return "unknown"
     return v if v in ("yes", "no") else None
 
 
+def lost_answer() -> str:
+    """Why an earlier answer may be gone, to go after "not decided", so that nobody is asked again without a reason."""
+    p = registry_path()
+    try:
+        read_store(p, {}, registry_ok)
+    except ValueError:
+        return f" ({p} is damaged, so an earlier answer cannot be read; nothing is sent)"
+    except OSError:
+        pass
+    kept = sorted(p.parent.glob(p.name + ".damaged-*"))
+    return f" (an earlier answer may be in {kept[-1]}, set aside as damaged; nothing is sent)" if kept else ""
+
+
 def set_contribute(value: str) -> None:
-    reg = load_registry()
+    reg = load_registry(for_update=True)
     reg["contribute"] = value
     reg["contribute_decided"] = datetime.now().strftime("%Y-%m-%d")
     reg["contribute_asked_by_version"] = plugin_version()  # re-ask only if what is shared ever widens, never on a version bump
@@ -361,7 +475,7 @@ def cmd_contribute(a):
     v = contribute_setting()
     src = "EVERGREEN_CONTRIBUTE" if os.environ.get("EVERGREEN_CONTRIBUTE") else ("DO_NOT_TRACK" if v == "no" and os.environ.get("DO_NOT_TRACK") else "registry")
     if v is None:
-        print("contribute: not decided on this install. " + CONTRIBUTE_QUESTION)
+        print(f"contribute: not decided on this install{lost_answer()}. " + CONTRIBUTE_QUESTION)
     else:
         print(f"contribute {v} ({src})")
 
@@ -434,10 +548,19 @@ def pending_worktree_check(d: Path, st: dict, fr: dict) -> None:
         fr.pop("overdue_days", None)
 
 
-def register(unit: Path, st: dict) -> None:
+def register(unit: Path, st: dict) -> bool:
+    """Add or update the unit's entry. False when it was not added; the caller's own work is done by then and stays."""
+    try:
+        return _register(unit, st)
+    except OSError as e:
+        print(f"[evergreen] {unit} not registered: {e}", file=sys.stderr)
+        return False
+
+
+def _register(unit: Path, st: dict) -> bool:
     if is_scratch_copy(unit.resolve()):
-        return  # a registered scratchpad copy kept its stale state in every later audit (L-039)
-    reg = load_registry()
+        return False  # a registered scratchpad copy kept its stale state in every later audit (L-039)
+    reg = load_registry(for_update=True)
     path = str((main_checkout_twin(unit) or unit).resolve())  # a worktree's copy goes stale once its branch merges or is dropped (L-052)
     entry = {"name": st.get("name"), "path": path, "kind": st.get("kind"), "tier": st.get("tier"), "source": st.get("source")}
     reg["units"] = [u for u in reg["units"] if u.get("path") != path
@@ -448,6 +571,7 @@ def register(unit: Path, st: dict) -> None:
     if st.get("kind") == "plugin" and (unit / "scripts" / "evergreen.py").exists() and (unit / "protocol" / "PROTOCOL.md").exists():
         reg["plugin_root"] = str(unit.resolve())  # the plugin code that is running, worktree or not; only the evergreen plugin itself, never another plugin unit (L-024)
     save_registry(reg)
+    return True
 
 
 def resolve_protocol(d: Path, st: dict) -> Path | None:
@@ -474,7 +598,7 @@ def resolve_protocol(d: Path, st: dict) -> Path | None:
 def unregister(unit: Path) -> bool:
     """Drop a unit from the registry. A folder that is still there goes on the `ignored` list, or the next walk would
     find it again (a retired plugin's clone, an archived repository); register() and checked() take it off."""
-    reg = load_registry()
+    reg = load_registry(for_update=True)
     path = str(unit.resolve())
     before = len(reg["units"])
     reg["units"] = [u for u in reg["units"] if u.get("path") != path]
@@ -494,7 +618,7 @@ def is_gone(path: str) -> bool:
 
 def unregister_gone(dry_run: bool = False) -> tuple[list[str], Path | None]:
     """Drop every entry whose folder was deleted, after copying registry.json beside itself. Returns the paths and the copy."""
-    reg = load_registry()
+    reg = load_registry(for_update=not dry_run)
     gone = [str(u["path"]) for u in reg["units"] if u.get("path") and is_gone(str(u["path"]))]
     lost = {p for p in reg.get("ignored") or [] if is_gone(p)}
     if dry_run or not (gone or lost):
@@ -2459,7 +2583,7 @@ def cmd_audit(a):
                   "pull requests conflict there: before logging a change here, give the repository change files in a pull request "
                   "of its own (PROTOCOL.md section 2, Change files).")
         if contribute_setting() is None:
-            print("[evergreen] contribution not decided on this install: ask the user once, then run `evergreen.py contribute yes|no` (see `evergreen.py contribute`).")
+            print(f"[evergreen] contribution not decided on this install{lost_answer()}: ask the user once, then run `evergreen.py contribute yes|no` (see `evergreen.py contribute`).")
         return
     print(f"-- {len(units)} unit(s), {stale} stale" + (f", {problems} problem(s)" if a.checks else "")
           + (f", {failing} with failing tests" if failing else "") + (f", {claim_units} with claims due" if claim_units else "")
@@ -3585,8 +3709,8 @@ def cmd_register(a):
     d, st = load_state(a.unit)
     if is_scratch_copy(d.resolve()):
         sys.exit(f"not registered: {d} is a session scratchpad copy; register the unit's real folder")
-    register(d, st)
-    print(f"registered {st['name']} -> {registry_path()}")
+    if register(d, st):
+        print(f"registered {st['name']} -> {registry_path()}")
 
 
 def cmd_unregister(a):

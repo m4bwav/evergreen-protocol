@@ -27,7 +27,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.parse
 import zipfile
 from datetime import datetime
@@ -197,80 +196,6 @@ def current_files() -> dict[str, bytes]:
 
 def git_ok(repo: Path) -> bool:
     return eg.git(["rev-parse", "--is-inside-work-tree"], repo) == "true"
-
-
-# ---------- histories in the store (publish.json, merges.json) ----------
-# Nothing rebuilds these two, so a file that does not parse is kept beside the new one, never saved over.
-
-def read_history(p: Path, empty, ok):
-    """The data in `p`, or `empty` when there is no file yet. ValueError when it is damaged (not JSON, or `ok` says it
-    has another shape); OSError when it cannot be read right now, which says nothing about what is in it."""
-    try:
-        raw = p.read_bytes()
-    except FileNotFoundError:
-        return empty
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except RecursionError:
-        raise ValueError("nested too deep") from None
-    if not ok(data):
-        raise ValueError("not the expected kind of data")
-    return data
-
-
-def set_aside(p: Path) -> Path:
-    """Move a damaged file to `<name>.damaged-<time>` beside it, never over an earlier one."""
-    base, n = f"{p.name}.damaged-{datetime.now().strftime('%Y%m%d-%H%M%S')}", 1
-    while True:
-        kept = p.with_name(base if n == 1 else f"{base}-{n}")
-        try:
-            open(kept, "xb").close()  # claims the name: a rename replaces an existing file on POSIX
-            break
-        except FileExistsError:
-            n += 1
-    try:
-        os.replace(p, kept)
-    except OSError:
-        kept.unlink()
-        raise
-    return kept
-
-
-def replace_file(p: Path, text: str) -> None:
-    """Write through a temporary file in the same folder, so a crash cannot cut `p`. One exclusive open, not
-    tempfile.mkstemp: on Windows that tries again and again in a folder that refuses new files."""
-    tmp = p.with_name(f"{p.name}.{os.getpid()}-{time.time_ns()}.tmp")
-    with open(tmp, "xb") as f:
-        try:
-            f.write(text.encode("utf-8"))
-            f.flush()
-            os.fsync(f.fileno())
-        except OSError:
-            f.close()
-            tmp.unlink()
-            raise
-    try:
-        os.replace(tmp, p)
-    except OSError:
-        tmp.unlink()
-        raise
-
-
-def update_history(p: Path, empty, ok, change) -> None:
-    """Apply `change` to the data in `p` and save it. The push or merge it records has already happened, so a file that
-    cannot be read or written costs the record and a line on stderr (notify.log in a detached run), never the caller."""
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            data = read_history(p, empty, ok)
-        except ValueError as e:
-            kept = set_aside(p)
-            print(f"[evergreen] {p} was damaged ({e}); kept as {kept.name}, starting a new one", file=sys.stderr)
-            data = empty
-        change(data)
-        replace_file(p, json.dumps(data, indent=2) + "\n")
-    except OSError as e:
-        print(f"[evergreen] this run is not recorded in {p}: {e}", file=sys.stderr)
 
 
 # ---------- baseline ----------
@@ -640,26 +565,32 @@ def notify_state_path() -> Path:
     return home() / "notify.json"
 
 
+def history_ok(st) -> bool:
+    """The shape of publish.json (`history`) and notify.json (`log`): a list of records, and the last one."""
+    return isinstance(st, dict) and all(isinstance(st.get(k) or [], list) for k in ("history", "log")) and isinstance(st.get("last") or {}, dict)
+
+
+def load_history(p: Path, empty: dict) -> dict:
+    try:
+        return eg.read_store(p, empty, history_ok)
+    except (OSError, ValueError) as e:  # a reader says so and leaves the file to the next record
+        print(f"[evergreen] {p} cannot be read: {e}", file=sys.stderr)
+        return empty
+
+
 def load_notify_state() -> dict:
-    p = notify_state_path()
-    if p.exists():
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {"last": None, "log": []}
+    return load_history(notify_state_path(), {"last": None, "log": []})
 
 
 def record_send(bundle_dir: Path, content_hash: str, transport: str, status: str, subject: str, detail: str = "") -> None:
-    st = load_notify_state()
     entry = {"date": datetime.now().strftime("%Y-%m-%dT%H:%M"), "bundle_id": bundle_dir.name, "content_hash": content_hash,
              "transport": transport, "status": status, "subject": subject, "detail": detail[:300]}
-    st.setdefault("log", []).append(entry)
-    st["log"] = st["log"][-100:]
-    if status == "sent":
-        st["last"] = entry
-    notify_state_path().parent.mkdir(parents=True, exist_ok=True)
-    notify_state_path().write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+
+    def add(st: dict) -> None:
+        st["log"] = ((st.get("log") or []) + [entry])[-100:]
+        if status == "sent":
+            st["last"] = entry
+    eg.update_store(notify_state_path(), {"last": None, "log": []}, history_ok, add)
     try:
         (bundle_dir / "STATUS").write_text(f"{status} via {transport} {entry['date']}\n{detail}\n", encoding="utf-8")
     except Exception:
@@ -1586,7 +1517,7 @@ def merge(source: Path, trunk: Path | None = None, dry_run: bool = False, use_gi
         def add(log: list) -> None:
             log.append(rec)
             del log[:-200]
-        update_history(home() / "merges.json", [], lambda d: isinstance(d, list), add)
+        eg.update_store(home() / "merges.json", [], lambda d: isinstance(d, list), add)
         if not report["conflicts"] and trunk.resolve() == eg.plugin_root().resolve():
             take_baseline(note=f"after merge of {report['bundle']}", pack_id=(load_baseline() or {}).get("pack_id"))
             report["notes"].append("baseline advanced")
@@ -1821,20 +1752,11 @@ def record_publish(entry: dict) -> None:
     def add(st: dict) -> None:
         st["history"] = ((st.get("history") or []) + [entry])[-50:]
         st["last"] = entry
-    update_history(publish_state_path(), {}, publish_state_ok, add)
-
-
-def publish_state_ok(st) -> bool:
-    return isinstance(st, dict) and isinstance(st.get("history") or [], list) and isinstance(st.get("last") or {}, dict)
+    eg.update_store(publish_state_path(), {}, history_ok, add)
 
 
 def load_publish_state() -> dict:
-    p = publish_state_path()
-    try:
-        return read_history(p, {}, publish_state_ok)
-    except (OSError, ValueError) as e:  # only `where` reads it: say so and leave the file to the next publish
-        print(f"[evergreen] {p} cannot be read: {e}", file=sys.stderr)
-        return {}
+    return load_history(publish_state_path(), {})
 
 
 PORCELAIN_RE = re.compile(r"^([ MTADRCU?!]{1,2}) (.+)$")
@@ -1882,7 +1804,9 @@ def contribute_gate(unattended: bool) -> str | None:
         return None
     if v == "no":
         return "" if unattended else "contribution is off on this install (`evergreen.py contribute yes` to allow pull requests); updates still arrive with `pull`"
-    return "" if unattended else "not decided on this install: " + eg.CONTRIBUTE_QUESTION
+    if v == "unknown":
+        return "" if unattended else "nothing sent: the contribution choice cannot be read right now; try again"
+    return "" if unattended else f"not decided on this install{eg.lost_answer()}: " + eg.CONTRIBUTE_QUESTION
 
 
 def publish(if_changed: bool = False, dry_run: bool = False, from_hook: bool = False, message: str | None = None,
@@ -2146,7 +2070,7 @@ def cmd_where(a):
     g = w["git"]
     print(f"git     {'repo on ' + str(g['branch']) + (' (dirty)' if g['dirty'] else ' (clean)') if g['repo'] else 'not a repo'}")
     c = w.get("contribute")
-    print(f"contribute {c}" if c else "contribute not decided (ask the user; `evergreen.py contribute yes|no`)")
+    print(f"contribute {c}" if c else f"contribute not decided{eg.lost_answer()} (ask the user; `evergreen.py contribute yes|no`)")
     u = w["update"]
     if u.get("repo"):
         print(f"update  transport={u['transport']} remote={u.get('remote')} trunk={u.get('trunk_branch')} role={u.get('role')}"
