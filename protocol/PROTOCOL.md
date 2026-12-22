@@ -121,7 +121,7 @@ Codemaps improve the same way: every question answered against a repo adds to th
 
 ## 7. Install and audit
 
-On install, and whenever asked, run `evergreen-audit`. It lists every registered unit with tier, last check, due date, and status; verifies links and budgets; and refreshes anything due (starting with the plugin itself, which may have sat on a shelf). Units register themselves in `EVERGREEN_HOME/registry.json` when created or converted; the audit also discovers `evergreen.json` files under the usual skill roots.
+On install, and whenever asked, run `evergreen-audit`. It lists every registered unit with tier, last check, due date, and status; verifies links and budgets; and refreshes anything due (starting with the plugin itself, which may have sat on a shelf). Units register themselves in `EVERGREEN_HOME/registry.json` when created, converted or checked; the audit also discovers `evergreen.json` files under the usual skill roots and the current folder, names the ones the registry does not hold, and adds them with `--register`. A retired unit is taken out with `unregister`, which later scans respect.
 
 Where hooks exist (Claude Code), a `SessionStart` hook prints the brief audit into context (units due for refresh, verify-at-use units with claims due, units whose learnings passed `consolidate_every`) at zero token cost when nothing needs attention, and a `SessionEnd` hook publishes any self-update to the trunk repository (§10). Where they do not (Cowork, most other agents), Step 0 in each unit is the mechanism, and the audit skill is the manual catch-all. The install check also baselines the copy (§10) so its first self-update can be reported.
 

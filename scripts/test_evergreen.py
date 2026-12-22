@@ -3366,7 +3366,7 @@ class DiscoverWorktrees(unittest.TestCase):
             gitfile = {"wt": "gitdir: D:\\x\\.git\\worktrees\\wt\n", "sub": "gitdir: ../.git/modules/sub\n"}
             for name in ("clone", "wt", "sub"):
                 (root / name).mkdir()
-                (root / name / "evergreen.json").write_text("{}", encoding="utf-8")
+                (root / name / "evergreen.json").write_text('{"name": "u"}', encoding="utf-8")
                 if name in gitfile:
                     (root / name / ".git").write_text(gitfile[name], encoding="utf-8")
             self.assertEqual(sorted(p.name for p in eg.discover([root])), ["clone", "sub"])
@@ -3384,6 +3384,137 @@ class DiscoverWorktrees(unittest.TestCase):
             with unittest.mock.patch.object(eg, "load_registry", return_value={"units": []}):
                 self.assertEqual(sorted(p.name for p in eg.discover([root])), ["broken", "good"])
 
+
+class AuditSeesEveryUnit(unittest.TestCase):
+    """Units nobody registered were overdue for two months, and one bad file ended the table before the rest."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "work"
+        os.environ["EVERGREEN_HOME"] = str(Path(self.tmp.name) / "home")
+        eg.set_contribute("yes")
+
+    def tearDown(self):
+        os.environ.pop("EVERGREEN_HOME", None)
+        self.tmp.cleanup()
+
+    def unit(self, rel, **kw):
+        d = self.root / rel
+        d.mkdir(parents=True)
+        st = {"name": d.name, "kind": "skill", "tier": "moderate", "last_checked": eg.today().isoformat(),
+              "next_due": (eg.today() + timedelta(days=30)).isoformat(), "interval_days": 30, **kw}
+        (d / "evergreen.json").write_text(json.dumps(st), encoding="utf-8")
+        return d
+
+    def names(self, depth=2):
+        return sorted(p.name for p in eg.discover([self.root], max_depth=depth))
+
+    def test_shallow_walk_follows_skills_and_plugins_folders(self):
+        self.unit("repo/skills/a")
+        self.unit("repo/plugins/p/skills/b")
+        self.unit("repo/.claude/skills/c")
+        self.unit("repo/docs/deep/d")
+        self.assertEqual(self.names(2), ["a", "b", "c"])
+        self.assertEqual(self.names(4), ["a", "b", "c", "d"])
+
+    def test_walk_skips_tests_scratch_and_other_tools_files(self):
+        self.unit("repo/skills/a")
+        self.unit("repo/tests/heldout")
+        self.unit("repo/scratch/copy/skills/a2")
+        self.unit("repo/evals/fixtures/frozen")
+        (self.root / "repo" / "pairwise").mkdir()
+        (self.root / "repo" / "pairwise" / "evergreen.json").write_text('{"parameters": {"os": ["mac"]}}', encoding="utf-8")
+        self.assertEqual(self.names(4), ["a"])
+        self.assertEqual([p.name for p in eg.discover([self.root / "repo" / "tests"])], ["heldout"])  # asked for by name
+
+    def test_a_packaged_copy_is_not_a_second_unit(self):
+        self.unit("repo/skills/a")
+        self.unit("repo/directory/skills/a")
+        self.assertEqual(self.names(4), ["a", "a"])  # no checkout to compare within
+        (self.root / "repo" / ".git").mkdir()
+        self.assertEqual([p.parent.parent.name for p in eg.discover([self.root])], ["repo"])
+        self.unit("repo/skills/b", name="b-source")
+        self.unit("repo/other/skills/b", name="b-other")  # same folder name, another unit
+        self.assertEqual(self.names(4), ["a", "b", "b"])
+
+    def test_one_bad_file_is_one_line_not_the_end_of_the_table(self):
+        self.unit("a-raises", tests="none")  # a string where a block belongs
+        (self.root / "b-unparsed").mkdir()
+        (self.root / "b-unparsed" / "evergreen.json").write_text('{"name": ', encoding="utf-8")
+        nameless = self.unit("c-nameless", name=None)
+        self.unit("z-last", next_due="2026-01-01")
+        out = capture(["audit", "--roots", str(self.root)])
+        self.assertIn("a-raises: evergreen.json cannot be audited (AttributeError", out)
+        self.assertIn("b-unparsed: evergreen.json cannot be audited (JSONDecodeError", out)
+        self.assertIn(nameless.name + " ", out)
+        self.assertRegex(out, r"z-last .*STALE")
+        self.assertIn("2 unreadable", out)
+        brief = capture(["audit", "--brief", "--roots", str(self.root)])
+        self.assertIn("[evergreen] z-last", brief)
+        self.assertEqual(brief.count("cannot be audited"), 2)
+        rows = json.loads(capture(["audit", "--json", "--roots", str(self.root)]))["units"]
+        self.assertEqual(sum("error" in r for r in rows), 2)
+        with self.assertRaises(SystemExit):
+            capture(["audit", "--strict", "--roots", str(self.root / "b-unparsed")])
+
+    def test_brief_names_the_due_units_before_the_flagged_ones(self):
+        for i in range(eg.BRIEF_UNIT_LINES + 2):
+            self.unit(f"a{i:02d}", tests={"failing": ["x"], "last_run": eg.today().isoformat()})
+        self.unit("z-due", next_due="2026-01-01")
+        lines = capture(["audit", "--brief", "--roots", str(self.root)]).splitlines()
+        self.assertTrue(lines[0].startswith("[evergreen] z-due"), lines[0])
+        self.assertIn("+3 more unit line(s)", lines[eg.BRIEF_UNIT_LINES])
+        self.assertIn("1 unit(s) due for refresh", "\n".join(lines))
+
+    def test_audit_names_unregistered_units_and_registers_them_on_request(self):
+        a, b = self.unit("repo/skills/a"), self.unit("repo/skills/b")
+        eg.register(a, {"name": "a", "kind": "skill", "tier": "moderate"})
+        out = capture(["audit", "--roots", str(self.root)])
+        self.assertIn("1 not in the registry", out)
+        self.assertTrue(out.rstrip().endswith(": b"), out)
+        self.assertEqual(len(eg.load_registry()["units"]), 1)  # an audit alone changes nothing
+        self.assertIn("registered 1: b", capture(["audit", "--register", "--roots", str(self.root)]))
+        self.assertEqual({u["path"] for u in eg.load_registry()["units"]}, {str(a.resolve()), str(b.resolve())})
+        self.assertNotIn("not in the registry", capture(["audit", "--roots", str(self.root)]))
+
+    def test_unregister_keeps_the_walk_from_finding_it_again(self):
+        a = self.unit("retired")
+        self.unit("kept")
+        self.assertIn("leaves it out from now on", capture(["unregister", str(a)]))  # never registered, only found
+        self.assertEqual(self.names(), ["kept"])
+        eg.main(["checked", str(a), "--m", "0", "--no-jitter", "--no-notify"])  # using it again brings it back
+        self.assertEqual(self.names(), ["kept", "retired"])
+        self.assertIn("unregistered", capture(["unregister", str(a)]))
+        self.assertEqual(self.names(), ["kept"])
+        with self.assertRaises(SystemExit):
+            capture(["unregister", str(self.root / "nothing-here")])
+        with self.assertRaises(SystemExit):
+            capture(["unregister"])
+
+    def test_unregister_gone_drops_deleted_folders_only(self):
+        kept, dropped = self.unit("kept"), self.unit("dropped")
+        for d in (kept, dropped):
+            eg.register(d, {"name": d.name, "kind": "skill", "tier": "moderate"})
+        reg = eg.load_registry()
+        foreign = "/srv/other/unit" if os.name == "nt" else "C:\\other\\unit"  # written by another system
+        reg["units"].append({"name": "foreign", "path": foreign})
+        reg["ignored"] = [str((self.root / "old-worktree").resolve())]
+        eg.save_registry(reg)
+        before = eg.registry_path().read_bytes()
+        gone = str(dropped.resolve())
+        (dropped / "evergreen.json").unlink()
+        self.assertIn(f"would drop {gone}", capture(["unregister", "--gone", "--dry-run"]))
+        self.assertEqual(eg.registry_path().read_bytes(), before)
+        out = capture(["unregister", "--gone"])
+        self.assertIn(f"dropped {gone}", out)
+        self.assertIn("1 entry whose folder is gone", out)
+        reg = eg.load_registry()
+        self.assertEqual([u["path"] for u in reg["units"]], [str(kept.resolve()), foreign])
+        self.assertEqual(reg["ignored"], [])
+        copies = list(eg.registry_path().parent.glob("registry.json.bak-*"))
+        self.assertEqual([c.read_bytes() for c in copies], [before])
+        self.assertIn("0 entries", capture(["unregister", "--gone"]))
+        self.assertEqual(len(list(eg.registry_path().parent.glob("registry.json.bak-*"))), 1)  # nothing to drop, no new copy
 
 
 import argparse  # noqa: E402
