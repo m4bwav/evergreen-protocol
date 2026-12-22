@@ -488,6 +488,42 @@ class Scaffold(unittest.TestCase):
         _, st = eg.load_state(d)
         self.assertEqual(eg.check_links(d, st), [])
 
+    def test_append_maintenance_adds_the_section_a_hand_written_step_0_left_out(self):
+        """L-016: any mention of evergreen.json used to count as the whole block."""
+        d = Path(self.tmp.name) / "half"
+        d.mkdir()
+        (d / "SKILL.md").write_text("---\nname: half\ndescription: x\n---\n# Half\n\nRead `evergreen.json` first.\n", encoding="utf-8")
+        init = ["init", str(d), "--name", "half", "--topic", "t", "--tier", "moderate", "--append-maintenance", "--standalone"]
+        self.assertIn("appended the Maintenance section", capture(init))
+        txt = (d / "SKILL.md").read_text(encoding="utf-8")
+        self.assertEqual((txt.count("## Maintenance"), txt.count("## Step 0")), (1, 0))
+        (d / "evergreen.json").unlink()
+        self.assertIn("nothing appended", capture(init))
+        self.assertEqual((d / "SKILL.md").read_text(encoding="utf-8"), txt)
+
+    def test_commands_take_the_unit_name_audit_prints(self):
+        """L-041: status, checked and claims refused a bare name that audit lists."""
+        a, b = (Path(self.tmp.name) / x / "named-unit" for x in ("one", "two"))
+        here = Path.cwd()
+        eg.main(["init", str(a), "--name", "named-unit", "--topic", "t", "--standalone"])
+        eg.register(a, eg.load_state(a)[1])
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        (elsewhere / "named-unit").mkdir(parents=True)  # a repository folder of that name, not the unit
+        os.chdir(elsewhere)
+        try:
+            self.assertIn("named-unit", capture(["status", "named-unit"]))
+            self.assertEqual(eg.load_state("named-unit")[0].resolve(), a.resolve())
+            with self.assertRaisesRegex(FileNotFoundError, "no registered unit has that name"):
+                eg.load_state("other-unit")
+            with self.assertRaisesRegex(FileNotFoundError, r"no evergreen.json in \S*x.named-unit$"):
+                eg.load_state(Path("x") / "named-unit")
+            eg.main(["init", str(b), "--name", "named-unit", "--topic", "t", "--standalone"])
+            eg.register(b, eg.load_state(b)[1])
+            with self.assertRaisesRegex(FileNotFoundError, "2 registered units are named named-unit"):
+                eg.load_state("named-unit")
+        finally:
+            os.chdir(here)
+
     def test_links_detect_missing_backlink_and_undefined_id(self):
         d = Path(self.tmp.name) / "bad"
         eg.main(["init", str(d), "--name", "bad", "--topic", "t", "--standalone"])
@@ -1275,6 +1311,23 @@ class Scaffold(unittest.TestCase):
         self.assertIn("trigger-4", written)
         self.assertIn("evergreen-learn\"'", (o / "trigger-4" / "graders" / "fires.md").read_text(encoding="utf-8"))
         self.assertIn("(?:[\\w-]+:)?evergreen'", (o / "decoy-2" / "graders" / "quiet.md").read_text(encoding="utf-8"))
+
+    def test_a_plugin_skills_cases_go_outside_skills(self):
+        """L-037: `claude plugin eval` refuses an eval folder inside the plugin's skills/."""
+        root = Path(self.tmp.name) / "plug"
+        (root / ".claude-plugin").mkdir(parents=True)
+        (root / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
+        d = root / "skills" / "one"
+        eg.main(["init", str(d), "--name", "one", "--topic", "t", "--standalone"])
+        suite = {"skill": "one", "evals": [{"id": "trigger-1", "kind": "trigger", "prompt": "Do one", "expectations": ["the one skill is invoked"]}]}
+        (d / "evals" / "evals.json").write_text(json.dumps(suite), encoding="utf-8")
+        self.assertIn("--eval-dir evals/one", capture(["eval-export", str(d)]))
+        self.assertTrue((root / "evals" / "one" / "trigger-1" / "prompt.md").exists())
+        self.assertFalse((d / "evals" / "cases").exists())
+        import evergreen_probe as epr
+        self.assertEqual([c["id"] for c in epr.load_cases(d)], ["trigger-1"])
+        (d / "evals" / "cases").mkdir()  # cases already kept in the unit stay the ones in use
+        self.assertEqual(eg.cases_dir(d), d / "evals" / "cases")
 
     def test_judge_graders_get_the_length_rule_and_a_reference(self):
         d = Path(self.tmp.name) / "ref-skill"

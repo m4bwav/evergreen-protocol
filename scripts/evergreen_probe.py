@@ -54,9 +54,14 @@ def passes(g: dict, text: str) -> bool:
     return rx.search(text) is not None
 
 
+def cases_dir(unit: Path) -> Path:
+    import evergreen as eg  # here, since evergreen.py imports this module
+    return eg.cases_dir(unit)
+
+
 def load_cases(unit: Path) -> list[dict]:
     cases = []
-    for cdir in sorted((unit / "evals" / "cases").glob("*/")):
+    for cdir in sorted(cases_dir(unit).glob("*/")):
         gs = []
         for f in sorted((cdir / "graders").glob("*.md")):
             g = frontmatter(f.read_text(encoding="utf-8", errors="replace"))
@@ -132,8 +137,8 @@ def cmd_grader_probe(a) -> int:
     reports = []
     for t in a.units:
         u = Path(t).expanduser().resolve()
-        if not (u / "evals" / "cases").is_dir():
-            print(f"grader-probe: no evals/cases under {u}", file=sys.stderr)
+        if not cases_dir(u).is_dir():
+            print(f"grader-probe: no cases in {cases_dir(u)}", file=sys.stderr)
             continue
         reports.append(probe_unit(u))
     if not reports:

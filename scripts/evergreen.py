@@ -182,12 +182,25 @@ def unit_dir(p: str | Path) -> Path:
     return p
 
 
+def units_named(name: str) -> list[Path]:
+    """Folders of the registered units with this name that still hold an evergreen.json."""
+    found = {str(u["path"]): Path(u["path"]) for u in load_registry()["units"] if u.get("name") == name and u.get("path")}
+    return [p for p in found.values() if (p / "evergreen.json").exists()]
+
+
 def load_state(unit: str | Path) -> tuple[Path, dict]:
+    """A unit's folder and state. A bare name works too, since `audit` prints names (L-041); a name two units share
+    is refused, because a guess could write to the wrong one."""
     d = unit_dir(unit)
-    f = d / "evergreen.json"
-    if not f.exists():
-        raise FileNotFoundError(f"no evergreen.json in {d}")
-    return d, json.loads(f.read_text(encoding="utf-8"))
+    if not (d / "evergreen.json").exists():
+        bare = len(Path(unit).parts) == 1
+        named = units_named(str(unit)) if bare else []
+        if len(named) > 1:
+            raise FileNotFoundError(f"{len(named)} registered units are named {unit}; give the folder: " + ", ".join(map(str, named)))
+        if not named:
+            raise FileNotFoundError(f"no evergreen.json in {d}" + (", and no registered unit has that name" if bare else ""))
+        d = named[0]
+    return d, json.loads((d / "evergreen.json").read_text(encoding="utf-8"))
 
 
 def write_lf(p: Path, text: str) -> None:
@@ -1191,9 +1204,14 @@ def scaffold(d: Path, st: dict, standalone: bool, append_maintenance: bool, kind
         elif append_maintenance:
             t = tdir / "MAINTENANCE-SECTION.md.template"
             txt = main.read_text(encoding="utf-8")
-            if "evergreen.json" not in txt and t.exists():
-                write_lf(main, txt.rstrip("\n") + "\n\n" + render(t.read_text(encoding="utf-8"), subs))
+            section = render(t.read_text(encoding="utf-8"), subs) if t.exists() else ""
+            tail = section[section.find("## Maintenance"):] if "## Maintenance" in section else ""
+            if "evergreen.json" not in txt and section:
+                write_lf(main, txt.rstrip("\n") + "\n\n" + section)
                 notes.append(f"appended Step 0 / learnings / Maintenance sections to {st['main']}")
+            elif tail and not re.search(r"^#+ .*maintenance", txt, flags=re.M | re.I) and "MAINTENANCE.md" not in txt:
+                write_lf(main, txt.rstrip("\n") + "\n\n" + tail)  # Step 0 was written by hand, the section was not (L-016)
+                notes.append(f"appended the Maintenance section to {st['main']} (it already had Step 0)")
             else:
                 notes.append(f"{st['main']} already references evergreen.json; nothing appended")
         else:
@@ -1795,11 +1813,20 @@ def export_case(case: dict, data: dict) -> tuple[str, dict[str, str], list[str]]
     return head + prompt + "\n", graders, notes
 
 
+def cases_dir(d: Path) -> Path:
+    """Folder of a unit's exported eval cases. `claude plugin eval` refuses an eval folder inside a plugin's skills/,
+    so a skill of a plugin keeps them in <plugin root>/evals/<skill> (L-037); cases already in the unit stay there."""
+    own, root = d / "evals" / "cases", d.resolve().parent.parent
+    if own.is_dir() or d.resolve().parent.name != "skills" or not (root / ".claude-plugin" / "plugin.json").exists():
+        return own
+    return root / "evals" / d.resolve().name
+
+
 def eval_export(d: Path, out: Path | None = None, force: bool = False) -> tuple[list[str], list[str], list[str]]:
     """Write one case folder per evals.json case. Returns (written ids, kept ids, notes)."""
     data = json.loads((d / "evals" / "evals.json").read_text(encoding="utf-8"))
     cases = [c for c in (data.get("evals") if isinstance(data, dict) else data) or [] if isinstance(c, dict)]
-    out = out or (d / "evals" / "cases")
+    out = out or cases_dir(d)
     written, kept, notes = [], [], []
     for c in cases:
         cid = re.sub(r"[^A-Za-z0-9._-]+", "-", str(c.get("id") or "")).strip("-")
@@ -2449,15 +2476,16 @@ def cmd_eval_export(a):
         print(f"{st.get('name')}: no evals/evals.json (run evergreen.py test-init first)")
         return
     out = Path(a.out).expanduser() if a.out else None
-    written, kept, notes = eval_export(d, out, force=a.force)
-    target = out or (d / "evals" / "cases")
+    target = out or cases_dir(d)
+    written, kept, notes = eval_export(d, target, force=a.force)
     print(f"{st.get('name')}: wrote {len(written)} case folder(s)" + (f" ({', '.join(written)})" if written else "")
           + (f"; kept {len(kept)} existing ({', '.join(kept)}; --force rewrites them)" if kept else "") + f" in {target}")
     for n in notes:
         print("  - " + n)
     if written:
         print(f"  run: claude plugin eval <plugin root> --trust-plugin --no-publish --case \"<glob>\" --judge-model sonnet"
-              + ("" if out is None else f" --eval-dir <this folder, relative to the plugin root>"))
+              + (f" --eval-dir evals/{target.name}" if out is None and target != d / "evals" / "cases"
+                 else "" if out is None else " --eval-dir <this folder, relative to the plugin root>"))
 
 
 EVENT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?):(.*?)(?::(\d+(?:\.\d+)?))?$")
@@ -3550,7 +3578,7 @@ def main(argv=None):
     s = sp.add_parser("judge-check", parents=[common], help="flag judged runs whose llm judge is the model under test (exit 1)")
     s.add_argument("results", nargs="+", help="aggregate-result.json files or folders holding them"); s.set_defaults(fn=cmd_judge_check)
     s = sp.add_parser("eval-export", parents=[common], help="write `claude plugin eval` case folders (prompt.md + graders/) from evals/evals.json")
-    s.add_argument("unit"); s.add_argument("--out", help="folder for the cases (default: <unit>/evals/cases)")
+    s.add_argument("unit"); s.add_argument("--out", help="folder for the cases (default: <unit>/evals/cases; for a skill of a plugin, <plugin root>/evals/<skill>)")
     s.add_argument("--force", action="store_true", help="rewrite case folders that already exist (they may have been tuned by hand)")
     s.set_defaults(fn=cmd_eval_export)
     s = sp.add_parser("failed", parents=[common], help="record a failure seen in use and decide research-first or tune"); s.add_argument("unit"); s.add_argument("--case", required=True)

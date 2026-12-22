@@ -13,7 +13,7 @@ The failure this exists for: a skill that says "delegating to the other machine"
 | action | Did the skill do the thing (delegate, call the tool, write the file, run the job)? | the named evidence exists after the run | a tool call with matching input in the trace; a file or marker; a remote job id or log line; a hook record |
 | outcome | Is the result right? | deterministic checks pass; a judge agrees on quality when one is used | a value, a regex on the output, a file's content; a second model's verdict, 2 of 3 votes |
 
-Decoys are trigger cases with `decoy: true`: a sibling skill's job, or plain conversation, that must not invoke the skill. Undertriggering is the most common skill failure (a 2026 eval saw a skill go unused in 56% of relevant tasks), so trigger cases are never skipped.
+Decoys are trigger cases with `decoy: true`: a sibling skill's job, or plain conversation, that must not invoke the skill. Undertriggering is the most common skill failure (a 2026 eval saw a skill go unused in 56% of relevant tasks), so trigger cases are never skipped. Load the sibling a decoy belongs to: with only the skill under test present its request has nowhere else to go, and it fires every time. Record that as "needs peer" and never tune on it (L-046).
 
 Choosing what shows a wrong answer: the `reference` is one kind of oracle. Also ask whether the result can be checked against the world (a date, a file on disk), the skill's own claims, its earlier behaviour, a comparable tool, its purpose, or itself (the reply against its own files) (after Bach and Bolton, *Taking Testing Seriously*, ch. 3). Once a suite is stable, give an action or outcome case a reworded variant: wording sensitivity is a failure of its own, and one phrasing cannot show it.
 
@@ -26,6 +26,8 @@ A test passes on evidence, never on the transcript's claim. In order of strength
 1. A side effect observable after the run by the caller: a file, a marker the action leaves behind, a remote job id the caller can look up, a log line, a row.
 2. The tool-call trace: the session's transcript JSONL (`transcript_path` in hook payloads), the use log (`EVERGREEN_HOME/uses.jsonl`), a harness's tool-call metadata, a `tool_used` grader.
 3. The tester's self-report of the tools it called. Weakest; acceptable for trigger cases only.
+
+A file proves an action only when the run created it. For an edit, pair the path with a `regex` on content that was absent before the run, and check the prompt's premise against the current unit: a run that declines because the file already says it is right (L-034).
 
 Prose in the final message ("I delegated the task", "tests pass") counts for nothing. Deterministic checks come first; a judge model is used only for sequence or quality questions a check cannot express, and then with more than one vote.
 
@@ -118,6 +120,8 @@ Three readings, cheapest first:
 Two modes wrap these readings. **Lite** (`worth --lite`, seconds, no model calls) prints the static read, use and recorded evidence plus a lint of the value cases as one issue list: placeholders the runner cannot fill, a `check` it cannot run, outcome cases that change files without Edit or a shell, `redundant` used to hide a case, a check behind a path a right answer may never write, an `evals.json` that does not parse. **Heavy** (`worth --heavy`) refuses while that lint finds problems, then runs the knowledge probe, the A/B on every value case, and top-up runs to 5 per arm while the gain is inside the margin, under a spend cap (`--max-usd`, default 15). A heavy run ends by feeding the skill what it taught: lessons, result-graded cases and a token-saving list, as one pull request (the `evergreen-worth` skill, Step 5).
 
 The A/B harness leaves out of the counts every run that measured itself instead of the skill (class `environment`): the skill missing from the with arm's init event, present in the without arm's, writes refused as sensitive files, a usage limit. Its paths are absolute, because each run starts in its own folder: a relative skill path once pointed `--plugin-dir` at the run folder itself, so the skill never loaded, its files were protected as plugin files, and the checker script was not found, which graded a passing baseline as 0 of 3 (2026-10-01, LEARNINGS L-030).
+
+In a plugin with several skills, give every case its `"skill"`: one without it is filed under the suite's skill, and the report then says that skill never fired (L-042). The with arm of a plugin skill loads the live clone, so a skill that records lessons writes into its own source: end an A/B with `git status --short` there, as in section 6 (L-043).
 
 Verdict, A/B first when it exists:
 
