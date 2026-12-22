@@ -1,5 +1,12 @@
 # Changelog: evergreen
 
+## 1.20.3 (2026-12-22)
+
+### C-20261222-6 · 2026-12-22 · lint names the keys of a trace check that nothing reads
+- because: 13 cases in two suites wrote `match` instead of `input_match`. The runner ignores a key it does not know, so those cases passed on any call of the tool; seven cases wrote `absent` and so asked for the call they were meant to forbid.
+- files: scripts/evergreen.py, scripts/test_evergreen.py
+- verified: 227 tests; of 158 real suites the rule names six, each with a key that no runner reads.
+
 ## 1.20.2 (2026-12-22)
 
 ### C-20261222-5 · 2026-12-22 · lint finds ids that an archive elsewhere in the repository defines

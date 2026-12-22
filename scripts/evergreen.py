@@ -910,6 +910,27 @@ def research_verdict(st: dict, cls: str, now: datetime | None = None) -> str:
     return f"research not due (checked {n} days ago, threshold {fmt_days(th)}); tune directly"
 
 
+# What the runners read of a trace or sequence check (evergreen_ab.grade, eval-export), and the keys that only explain.
+# They ignore any other key, so a misspelled one makes the check pass on every call of the tool.
+TRACE_KEYS = {"type", "tool", "input_match", "must_contain", "min", "max", "steps", "or", "and", "all", "any",
+              "why", "_why", "note", "check"}
+TRACE_HINTS = {**dict.fromkeys(("match", "matches", "pattern"), 'so any call of the tool passes; write "input_match"'),
+               "absent": 'so the check asks for the call instead of forbidding it; write "input_match" with "max": 0'}
+
+
+def unread_keys(ev, kind: str = "") -> list[str]:
+    """The keys of a trace or sequence check, nested ones included, that nothing reads."""
+    if isinstance(ev, list):
+        return [k for e in ev for k in unread_keys(e, kind)]
+    if not isinstance(ev, dict):
+        return []
+    kind = str(ev.get("type") or kind)
+    if kind not in ("trace", "sequence"):
+        return []
+    found = [k for k in ev if k not in TRACE_KEYS]
+    return found + [k for part in ("steps", "or", "and", "all", "any") for k in unread_keys(ev.get(part), kind)]
+
+
 def evals_problems(p: Path) -> list[str]:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -931,6 +952,13 @@ def evals_problems(p: Path) -> list[str]:
     if len(value) >= 3 and not any(c.get("holdout") is True for c in value):   # 50 of 119 real suites on 2026-10-23
         out.append('evals/evals.json: no held-out case; mark one action or outcome case "holdout": true so a tune '
                    "cannot fit the cases it reads (TESTING.md section 5)")
+    unread: dict[str, list[str]] = {}
+    for i, c in enumerate(cases):
+        for key in dict.fromkeys(unread_keys(c.get("evidence"))):
+            unread.setdefault(key, []).append(str(c.get("id") or f"#{i + 1}"))
+    for key, ids in unread.items():   # 13 cases in two suites said "match" and passed on any call (2026-12-22)
+        out.append(f'evals/evals.json: "{key}" is not read in a trace check, {TRACE_HINTS.get(key, "so it changes nothing")} '
+                   f"({', '.join(ids)})")
     return out
 
 

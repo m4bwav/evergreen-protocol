@@ -1775,6 +1775,21 @@ class Scaffold(unittest.TestCase):
         self.assertFalse(any("held-out" in x for x in eg.evals_problems(p)))   # two cases: holding one out leaves one
         p.write_text(json.dumps({"evals": base + value}), encoding="utf-8")
         self.assertTrue(any("held-out" in x for x in eg.evals_problems(p)))
+        self.assertFalse(any("is not read" in x for x in eg.evals_problems(p)))
+        for evidence, want in (
+                ({"type": "trace", "tool": "Skill", "match": "demo"}, '"match" is not read'),
+                ({"type": "trace", "tool": "Skill", "input_match": "demo", "absent": True}, 'with "max": 0'),
+                ({"type": "sequence", "steps": [{"tool": "Bash", "match": "x"}]}, 'write "input_match"'),
+                ({"type": "trace", "tool": "Bash", "input_match": "x", "or": {"type": "trace", "tool": "Bash", "must": "y"}}, '"must" is not read'),
+                ({"type": "trace", "tool": "Bash", "input_match": "x", "min": 1, "why": "the call itself"}, None),
+                ({"type": "file", "path": "out.txt", "match": "x"}, None)):
+            q = p.with_name("keys.json")
+            q.write_text(json.dumps({"evals": [{"id": "k1", "kind": "action", "evidence": evidence}, {"id": "k2", "decoy": True}]}), encoding="utf-8")
+            said = [x for x in eg.evals_problems(q) if "is not read" in x]
+            self.assertEqual(len(said), 1 if want else 0, (evidence, said))
+            if want:
+                self.assertIn(want, said[0])
+                self.assertIn("(k1)", said[0])
         value[2]["holdout"] = True
         p.write_text(json.dumps({"evals": base + value}), encoding="utf-8")
         self.assertFalse(any("held-out" in x for x in eg.evals_problems(p)))
