@@ -33,7 +33,8 @@ Commands
                 [--source PATH] [--last-checked DATE]   scaffold + state
   test-init <unit>                  add TESTS.md, evals/evals.json and the tests block to an existing skill or plugin
   tested  <unit> --passed N --failed N [--failing id,id] [--harness H] [--env E] [--note ..] [--target id]  (gate: exit 3 on regression or tie)
-          [--compress-from REV]   a compress pass: exit 3 on a lost case or under 5% fewer SKILL.md tokens than REV
+          [--compress-from REV]   a compress pass: exit 3 on a lost, unnamed or missing case, a SKILL.md of REV that is gone,
+                                    or under 5% fewer SKILL.md tokens than REV
                                     record a suite run; prints the next T- id for TESTS.md
   failed  <unit> --case ID --class CLASS [--note ..]   record a failure seen in use; says whether research is due first
   eval-export <unit> [--out DIR] [--force]   write `claude plugin eval` case folders from evals/evals.json
@@ -2718,18 +2719,14 @@ def tested_gate(prev, now, holdout, target, confirm=None):
 COMPRESS_MIN_SAVING = 0.05  # EfficientSkill (arXiv:2611.19823) commits a compress edit only at 5% fewer tokens or more
 
 
-def unit_skill_tokens(d: Path, rev: str | None = None) -> tuple[int, int] | None:
-    """Estimated tokens and count of the SKILL.md files a unit loads (its own SKILL.md and every
-    skills/<name>/SKILL.md under it), in the working tree or at a git revision; None when the revision cannot be read.
-    Line endings are normalised so a CRLF checkout and the LF blob in git count the same."""
-    import evergreen_worth as ew
-
-    def tok(text: str) -> int:
-        return ew.est_tokens(text.replace("\r\n", "\n"))
-
+def unit_skill_texts(d: Path, rev: str | None = None) -> dict[str, str] | None:
+    """The SKILL.md files a unit loads (its own SKILL.md and every skills/<name>/SKILL.md under it) as path in the unit
+    to text, in the working tree or at a git revision; None when the revision cannot be read. Line endings are
+    normalised so a CRLF checkout and the LF blob in git count the same."""
     if rev is None:
         files = [f for f in [d / "SKILL.md"] if f.is_file()] + sorted(d.glob("skills/*/SKILL.md"))
-        return sum(tok(f.read_text(encoding="utf-8", errors="replace")) for f in files), len(files)
+        return {f.relative_to(d).as_posix(): f.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+                for f in files}
     top = git(["rev-parse", "--show-toplevel"], d)
     if not top or git(["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], d) is None:
         return None
@@ -2737,27 +2734,69 @@ def unit_skill_tokens(d: Path, rev: str | None = None) -> tuple[int, int] | None
     pre = "" if rel == "." else rel + "/"
     names = (git(["ls-tree", "-r", "--name-only", rev, "--", pre or "."], Path(top)) or "").splitlines()
     picked = [n for n in names if re.fullmatch(re.escape(pre) + r"(skills/[^/]+/)?SKILL\.md", n)]
-    total = 0
+    out = {}
     for n in picked:
         r = subprocess.run(["git", "show", f"{rev}:{n}"], cwd=top, capture_output=True, timeout=20)
         if r.returncode != 0:
             return None
-        total += tok(r.stdout.decode("utf-8", errors="replace"))
-    return total, len(picked)
+        out[n[len(pre):]] = r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    return out
 
 
-def compress_gate(prev, now, holdout, before: int, after: int):
+def unit_skill_tokens(d: Path, rev: str | None = None) -> tuple[int, int] | None:
+    """Estimated tokens and count of unit_skill_texts; None when the revision cannot be read."""
+    import evergreen_worth as ew
+    texts = unit_skill_texts(d, rev)
+    return None if texts is None else (sum(ew.est_tokens(x) for x in texts.values()), len(texts))
+
+
+def skills_gone(old: dict[str, str], new: dict[str, str]) -> list[str]:
+    """The SKILL.md files that had a body in old and are deleted or emptied (at most a frontmatter left) in new."""
+    def body(text: str) -> str:   # not FM_RE: it wants a field and a newline after the closing ---
+        return re.sub(r"\A---[ \t]*\n(?:.*?\n)??---[ \t]*(?:\n|\Z)", "", text.lstrip("\ufeff"), flags=re.S).strip()
+
+    return [f"{n} ({'emptied' if n in new else 'deleted'})" for n, text in old.items() if body(text) and not body(new.get(n, ""))]
+
+
+def anchor_without_ids(t: dict) -> str:
+    """What to do when the run recorded in t counted more failing cases than it named, else an empty string."""
+    n = (t.get("failed") or 0) - len(set(t.get("failing") or []))
+    return (f"the anchor run has {n} failing case(s) without an id; record the run of the anchor version again "
+            "(tested without --compress-from) with every id in --failing" if n > 0 else "")
+
+
+def suite_gap(t: dict, passed: int, failed: int, failing) -> str | None:
+    """Why a suite run cannot vouch that no case was lost since the run recorded in t, or None when it can: every
+    failing case must be named, since only ids tell a known failure from a new one, and no case may be missing. A
+    record without counts (written by hand or before they were kept) is compared by its failing ids alone."""
+    had = t.get("cases") or t.get("passed") or 0
+    unnamed, missing = failed - len(set(failing)), max(had, 1) - (passed + failed)
+    if unnamed <= 0 and missing <= 0:
+        return None
+    anchor = f", the anchor run passed {t.get('passed')} of {had}" if had else ""
+    why = (anchor_without_ids(t) or f"{unnamed} failing case(s) not named, give every id with --failing" if unnamed > 0
+           else f"{missing} case(s) not run, run the whole suite (if cases were dropped on purpose, record the anchor "
+                "version on the new suite first)")
+    return f"{passed} of {passed + failed} passed{anchor}; {why}"
+
+
+def compress_gate(prev, now, holdout, before: int, after: int, gone=(), gap: str | None = None):
     """Gate for a compress pass, the second phase of EfficientSkill (arXiv:2611.19823): start from a version whose
     suite run is on record, keep every case that passed, and cut the SKILL.md tokens by COMPRESS_MIN_SAVING or more.
     Pruning before the skill works lost most of its accuracy in the paper, so no recorded run means no compress.
-    Returns (verdict, lines): verdict is ACCEPT, NO ANCHOR, REGRESSED or NOT SHORTER."""
+    gone is skills_gone (a SKILL.md that is no longer there saves nothing), gap is suite_gap.
+    Returns (verdict, lines): verdict is ACCEPT, NO ANCHOR, SKILL.md GONE, REGRESSED, NOT COMPARABLE or NOT SHORTER."""
     if prev is None:
         return "NO ANCHOR", ["NO ANCHOR: record the suite run of the version being compressed first (tested without "
                              "--compress-from); compress only a skill whose fixes have passed"]
+    if gone:
+        return "SKILL.md GONE", [f"SKILL.md GONE: {', '.join(gone)}; a compress pass shortens a skill, it does not remove one"]
     newly = sorted(set(now) - set(prev))
     if newly:
         tagged = [f"{i} (holdout)" if i in holdout else i for i in newly]
         return "REGRESSED", [f"REGRESSED: {', '.join(tagged)}"]
+    if gap:
+        return "NOT COMPARABLE", [f"NOT COMPARABLE: {gap}"]
     change = (after - before) / before if before else 0.0
     sizes = f"SKILL.md about {before:,} to {after:,} tokens ({100 * change:+.1f}%)"
     if -change < COMPRESS_MIN_SAVING:
@@ -2788,7 +2827,10 @@ def cmd_tested(a):
     t = st.setdefault("tests", new_tests_block())
     now = datetime.now()
     passed, failed = int(a.passed or 0), int(a.failed or 0)
-    failing = [x.strip() for x in (a.failing or "").split(",") if x.strip()] if failed else []
+    if passed < 0 or failed < 0:
+        raise SystemExit(f"--passed and --failed are counts and cannot be negative, got {passed} and {failed}")
+    named = [x.strip() for x in (a.failing or "").split(",") if x.strip()]
+    failing = named if failed else []
     hit = None
     if getattr(a, "predict", None):
         hit, line = prediction_check(a.predict, passed)
@@ -2799,14 +2841,18 @@ def cmd_tested(a):
                          "every case and shrinks the skill")
     if rev is not None:
         prev = list(t.get("failing") or []) if t.get("last_run") else None
-        old = unit_skill_tokens(d, rev) if rev.strip() else None
+        old = unit_skill_texts(d, rev) if rev.strip() else None
         if old is None:
             raise SystemExit(f"--compress-from: cannot read revision {rev!r} (is {d} in a git clone?)")
-        verdict, lines = compress_gate(prev, failing, holdout_ids(d), old[0], unit_skill_tokens(d)[0])
+        verdict, lines = compress_gate(prev, named, holdout_ids(d), unit_skill_tokens(d, rev)[0], unit_skill_tokens(d)[0],
+                                       skills_gone(old, unit_skill_texts(d)), suite_gap(t, passed, failed, named))
+        if verdict == "REGRESSED" and anchor_without_ids(t):
+            lines.append(f"ANCHOR: {anchor_without_ids(t)}")
         for line in lines:
             print(line)
         if verdict != "ACCEPT":
-            print(f"{st['name']}: compress rejected, state unchanged; restore the SKILL.md of {rev} or cut more (exit 3)")
+            nxt = "record a run that can be compared" if verdict == "NOT COMPARABLE" else f"restore the SKILL.md of {rev} or cut more"
+            print(f"{st['name']}: compress rejected, state unchanged; {nxt} (exit 3)")
             sys.exit(3)
         t["prev_failing"] = prev
     confirm_raw = getattr(a, "confirm_failing", None)
@@ -3657,7 +3703,9 @@ def main(argv=None):
     s.add_argument("--predict", help="the passed count written down before the run, LO-HI or N: prints PREDICTION HIT or MISS "
                    "(with how far to re-centre and widen the next one) and counts hits and misses in tests.predictions")
     s.add_argument("--compress-from", metavar="REV", help="a compress pass after the fixes passed (arXiv:2611.19823): "
-                   "prints NO ANCHOR, REGRESSED, NOT SHORTER (under 5%% fewer SKILL.md tokens than REV) or ACCEPT, "
+                   "prints NO ANCHOR, SKILL.md GONE (deleted or emptied since REV), REGRESSED, NOT COMPARABLE (a failing "
+                   "case not named, or fewer cases than the last run), NOT SHORTER (under 5%% fewer SKILL.md tokens than "
+                   "REV) or ACCEPT, "
                    "exit 3 and state unchanged on reject")
     s.set_defaults(fn=cmd_tested)
     s = sp.add_parser("judge-sample", parents=[common], help="a random sample of llm grader verdicts to label by hand, the verdicts in a key file beside it")
