@@ -3235,11 +3235,14 @@ class Wrapup(unittest.TestCase):
             worked = lambda *b: self._calls(td, *b)["errors"][0].get("worked")  # noqa: E731
             self.assertEqual(ewu.harvest(WRAPUP_FIXTURE)["errors"][0]["worked"], ".venv/Scripts/python deploy.py --check")
             self.assertIn("| worked: .venv/Scripts/python", ewu.render(ewu.harvest(WRAPUP_FIXTURE)))
-            self.assertEqual(worked(sh("grep -P 'a b' notes.txt", "error: -P"), sh("ls"), sh("grep -E 'a b' notes.txt")),
+            self.assertEqual(worked(sh("grep -P 'a b' notes.txt", "grep: support for the -P option is not compiled"), sh("ls"), sh("grep -E 'a b' notes.txt")),
                              "grep -E 'a b' notes.txt")
             # the only changed argument of another tool is the lesson
             mcp = lambda c, err=None: [("mcp__sec__facts", {"company": c, "metric": "revenue"}, err)]  # noqa: E731
-            self.assertEqual(worked(mcp("Google", "error: not found"), mcp("Alphabet")), "company: Google -> Alphabet")
+            self.assertEqual(worked(mcp("Alphabett", "error: not found"), mcp("Alphabet")), "company: Alphabett -> Alphabet")
+            self.assertIsNone(worked(mcp("Google", "error: not found"), mcp("Meta")))  # may be the next question
+            # an identical call that passes later wins over a changed one before it
+            self.assertEqual(worked(sh("make app", "error: x"), sh("make app -j 2"), sh("make app")), ewu.SAME_CALL)
             self.assertEqual(worked(sh("make test", "error: x"), sh("vi a.c"), sh("make test")), ewu.SAME_CALL)
             self.assertTrue(worked(sh("ed 'a\n  b'", "error: x"), sh("ed 'a\n    b'")).startswith("only spaces"))
 
@@ -3250,6 +3253,25 @@ class Wrapup(unittest.TestCase):
                           [("Read", {"file_path": "build.py"}, None)], [sh("python build.py --all", "error: again")]):
                 h = self._calls(td, [sh("cd /work/site && python build.py", "error: boom")], later)
                 self.assertTrue(all("worked" not in e for e in h["errors"]), later)
+            for bad, err, later in (
+                    ("git push origin main", "! [rejected] main -> main (fetch first)", "git pull origin main"),
+                    ("docker start web", "Error: port is already allocated", "docker logs web"),
+                    ("pytest tests/test_a.py", "1 failed", "pytest tests/test_b.py"),
+                    ("python train.py", "RuntimeError: shape", "python train.py 2>&1 | tail -5"),  # the pipe hides the exit code
+                    ("make test", "make: *** Error 1", "make test || true"), ("bash x.sh", "line 9: unexpected EOF", "bash -n x.sh"),
+                    ("git cherry-pick ab12", "error: hint: git cherry-pick --abort", "git cherry-pick --abort"),
+                    ("gh pr view 41", "error: not found", "gh pr view 42"), ("cargo build --release", "error[E0425]", "cargo build")):
+                self.assertFalse(ewu.same_job("Bash", {"command": bad}, {"command": later}, err), later)
+            gone = "File does not exist."
+            for tool, a, b, err in (
+                    ("Edit", {"file_path": "a.py", "old_string": "import osx", "new_string": "import os"},
+                     {"file_path": "a.py", "old_string": "VERSION = 1", "new_string": "VERSION = 2"}, "String to replace not found"),
+                    ("mcp__db__q", {"db": "x", "sql": "select * from userz"}, {"db": "x", "sql": "select 1 from orders"}, "error: does not exist"),
+                    ("WebFetch", {"url": "https://a.example/v1/auth", "prompt": "Sum up"}, {"url": "https://b.example/cats", "prompt": "Sum up"}, "404"),
+                    ("Read", {"file_path": "app/settings.py"}, {"file_path": "app/views.py"}, gone),
+                    ("mcp__t__get", {"p": "ops", "id": 88}, {"p": "ops", "id": 89}, "404 Not Found")):
+                self.assertFalse(ewu.same_job(tool, a, b, err), (tool, b))
+            self.assertTrue(ewu.same_job("Read", {"file_path": "app/settings.py"}, {"file_path": "conf/settings.py"}, gone))
             # sent in the same batch, before the failure was known: not a retry
             h = self._calls(td, [sh("python build.py", "error: boom"), sh("python build.py --all")])
             self.assertNotIn("worked", h["errors"][0])
