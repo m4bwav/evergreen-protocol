@@ -1266,6 +1266,31 @@ def unit_files(d: Path, st: dict) -> dict:
     return files
 
 
+def ids_elsewhere(d: Path, ids: set[str]) -> dict[str, str]:
+    """Which of the ids this unit cites another tracked file of its repository defines: "" when that file is under ai-docs/
+    or belongs to this unit or to none (an archive), else the name of the unit that owns it. Ids are local to a unit, so
+    another unit's entry is not this one's."""
+    top = git(["rev-parse", "--show-toplevel"], d) if ids else None
+    if not top:
+        return {}
+    root = Path(top)
+    lines = git(["grep", "-I", "-E", r"^#{2,6}[[:space:]]*(" + "|".join(sorted(ids)) + r")([^0-9]|$)", "--", "*.md"], root)
+    found: dict[str, str] = {}
+    for line in (lines or "").splitlines():
+        name, _, text = line.partition(":")
+        m = DEF_RE.match(text)
+        if not m or m.group(1) not in ids:
+            continue
+        owner = ""
+        if "ai-docs" not in Path(name).parts[:-1]:
+            home = next((q for q in (root / name).parents if q == root or (q / "evergreen.json").is_file()), root)
+            if (home / "evergreen.json").is_file() and home.resolve() != d.resolve():
+                owner = load_state(home)[1].get("name") or home.name
+        if not owner or m.group(1) not in found:
+            found[m.group(1)] = owner
+    return found
+
+
 def check_links(d: Path, st: dict) -> list[str]:
     problems = []
     files = unit_files(d, st)
@@ -1314,8 +1339,11 @@ def check_links(d: Path, st: dict) -> list[str]:
     for arch in d.glob("*-ARCHIVE.md"):
         arch_txt += arch.read_text(encoding="utf-8", errors="replace")
     defined |= set(DEF_RE.findall(arch_txt))
+    elsewhere = ids_elsewhere(d, referenced - defined)
     for rid in sorted(referenced - defined):
-        problems.append(f"referenced but never defined: {rid}")
+        owner = elsewhere.get(rid)
+        if owner != "":  # an archive elsewhere in the repository defines it
+            problems.append(f"referenced but never defined: {rid}" + (f" ({owner} defines it; write {owner}:{rid})" if owner else ""))
     proto = st.get("protocol")
     if proto and not str(proto).startswith("$") and resolve_protocol(d, st) is None:
         problems.append(f"protocol path does not resolve: {proto}" + (" (pointer mode: register the plugin first)" if proto == "plugin" else ""))

@@ -1,0 +1,4 @@
+### C-20261222-5 · 2026-12-22 · lint finds ids that an archive elsewhere in the repository defines
+- because: user request (upkeep run). About 60 units were told that ids were never defined although an archive under `ai-docs/` holds them, so the real gaps drowned.
+- files: scripts/evergreen.py (`ids_elsewhere`, `check_links`), scripts/test_evergreen.py
+`lint`, `links` and `audit --checks` look for an id in the other tracked markdown files of the repository before they report it. A file under `ai-docs/`, or one that belongs to no other unit, counts as a definition. When another unit defines the id, the report names the unit and the way to write the reference (`other-unit:L-003`), because ids are local to a unit. An entry written as a list item (`- L-003 ...`) still does not count: the log format asks for headed entries.
