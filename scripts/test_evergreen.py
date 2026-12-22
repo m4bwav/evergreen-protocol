@@ -1566,8 +1566,9 @@ class Scaffold(unittest.TestCase):
         five = {"cases": 5, "passed": 5, "failed": 0, "failing": []}
         four = {"cases": 5, "passed": 4, "failed": 1, "failing": ["c3"]}
 
-        # a SKILL.md the anchor had is emptied (no bytes, a BOM, the frontmatter alone) or deleted
-        for text in ("", "\ufeff \r\n", head):
+        # a SKILL.md the anchor had is emptied (no bytes, a BOM, the frontmatter alone, also without a
+        # final newline or without fields) or deleted
+        for text in ("", "\ufeff \r\n", head, head.rstrip("\n"), head.rstrip("\n").replace("\n", "\r\n"), "---\n---"):
             with self.subTest(emptied=text):
                 anchor(**five)
                 write(b=text)
@@ -1584,6 +1585,8 @@ class Scaffold(unittest.TestCase):
         no_count = {"cases": None, "passed": None, "failed": None, "failing": ["c3"]}
         hand_made = {"failing": ["c3"]}   # last_run set, the counts still at the zeros of a new block
         in_use = {**five, "failing": ["c2"]}   # `failed` added c2 after a clean run
+        no_ids = {**four, "failing": []}   # the anchor run was recorded without its failing id
+        again = "the anchor run has 1 failing case(s) without an id; record the run of the anchor version again"
         for name, block, args, says in (
                 ("fewer passed, no ids", five, ("--passed", "3", "--failed", "2"), "3 of 5 passed, the anchor run passed 5 of 5; 2 failing"),
                 ("fewer passed, none failed", five, ("--passed", "3"), "2 case(s) not run"),
@@ -1594,6 +1597,8 @@ class Scaffold(unittest.TestCase):
                 ("same passed, an id but no failed count", five, ("--passed", "5", "--failing", "c2"), "REGRESSED: c2"),
                 ("no counts at all", five, (), "5 case(s) not run"),
                 ("failed in use, not named", in_use, ("--passed", "4", "--failed", "1"), "1 failing case(s) not named"),
+                ("anchor without ids, unnamed failure", no_ids, ("--passed", "4", "--failed", "1"), "NOT COMPARABLE: 4 of 5 passed, the anchor run passed 4 of 5; " + again),
+                ("anchor without ids, failure named", no_ids, ("--passed", "4", "--failed", "1", "--failing", "c3"), again),
                 ("old anchor, unnamed failure", no_count, ("--passed", "3", "--failed", "2", "--failing", "c3"), "NOT COMPARABLE: 3 of 5 passed; 1"),
                 ("old anchor, no cases run", no_count, (), "NOT COMPARABLE: 0 of 0 passed; 1 case(s) not run"),
                 ("hand-made anchor, unnamed failure", hand_made, ("--passed", "4", "--failed", "1"), "NOT COMPARABLE")):
@@ -1616,6 +1621,7 @@ class Scaffold(unittest.TestCase):
                 ("good compress", five, ("--passed", "5")),
                 ("the known failure again", four, ("--passed", "4", "--failed", "1", "--failing", "c3")),
                 ("the known failure gone", four, ("--passed", "5")),
+                ("anchor without ids, all passed", no_ids, ("--passed", "5")),
                 ("a case added since, passing", five, ("--passed", "6")),
                 ("failed in use, named", in_use, ("--passed", "4", "--failed", "1", "--failing", "c2")),
                 ("old anchor", no_count, ("--passed", "4", "--failed", "1", "--failing", "c3")),
@@ -1626,6 +1632,12 @@ class Scaffold(unittest.TestCase):
                 code, out = run_(*args)
                 self.assertEqual((code, "ACCEPT: compressed" in out), (0, True), out)
                 self.assertEqual(eg.load_state(d)[1]["tests"]["passed"], int(args[1]))
+        # a good cut without a final newline, and one whose body holds a rule line, keep their body
+        for text in (short.rstrip("\n"), short + "\n---\n"):
+            with self.subTest(kept=text):
+                anchor(**five)
+                write(b=text)
+                self.assertEqual(run_("--passed", "5")[0], 0)
         # a SKILL.md that had no body at the anchor either is not a loss
         write(a=head)
         g("commit", "-q", "-a", "-m", "a is a stub")

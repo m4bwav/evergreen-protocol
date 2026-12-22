@@ -2666,12 +2666,17 @@ def unit_skill_tokens(d: Path, rev: str | None = None) -> tuple[int, int] | None
 
 def skills_gone(old: dict[str, str], new: dict[str, str]) -> list[str]:
     """The SKILL.md files that had a body in old and are deleted or emptied (at most a frontmatter left) in new."""
-    import evergreen_worth as ew
-
-    def body(text: str) -> str:
-        return ew.parse_frontmatter(text.lstrip("\ufeff"))[1].strip()
+    def body(text: str) -> str:   # not FM_RE: it wants a field and a newline after the closing ---
+        return re.sub(r"\A---[ \t]*\n(?:.*?\n)??---[ \t]*(?:\n|\Z)", "", text.lstrip("\ufeff"), flags=re.S).strip()
 
     return [f"{n} ({'emptied' if n in new else 'deleted'})" for n, text in old.items() if body(text) and not body(new.get(n, ""))]
+
+
+def anchor_without_ids(t: dict) -> str:
+    """What to do when the run recorded in t counted more failing cases than it named, else an empty string."""
+    n = (t.get("failed") or 0) - len(set(t.get("failing") or []))
+    return (f"the anchor run has {n} failing case(s) without an id; record the run of the anchor version again "
+            "(tested without --compress-from) with every id in --failing" if n > 0 else "")
 
 
 def suite_gap(t: dict, passed: int, failed: int, failing) -> str | None:
@@ -2683,7 +2688,7 @@ def suite_gap(t: dict, passed: int, failed: int, failing) -> str | None:
     if unnamed <= 0 and missing <= 0:
         return None
     anchor = f", the anchor run passed {t.get('passed')} of {had}" if had else ""
-    why = (f"{unnamed} failing case(s) not named, give every id with --failing" if unnamed > 0
+    why = (anchor_without_ids(t) or f"{unnamed} failing case(s) not named, give every id with --failing" if unnamed > 0
            else f"{missing} case(s) not run, run the whole suite (if cases were dropped on purpose, record the anchor "
                 "version on the new suite first)")
     return f"{passed} of {passed + failed} passed{anchor}; {why}"
@@ -2755,6 +2760,8 @@ def cmd_tested(a):
             raise SystemExit(f"--compress-from: cannot read revision {rev!r} (is {d} in a git clone?)")
         verdict, lines = compress_gate(prev, named, holdout_ids(d), unit_skill_tokens(d, rev)[0], unit_skill_tokens(d)[0],
                                        skills_gone(old, unit_skill_texts(d)), suite_gap(t, passed, failed, named))
+        if verdict == "REGRESSED" and anchor_without_ids(t):
+            lines.append(f"ANCHOR: {anchor_without_ids(t)}")
         for line in lines:
             print(line)
         if verdict != "ACCEPT":
