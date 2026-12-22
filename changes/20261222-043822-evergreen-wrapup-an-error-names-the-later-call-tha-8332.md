@@ -1,0 +1,6 @@
+### C-20261222-1 · 2026-12-22 · wrapup: an error names the later call that worked
+because: harvest of ashishpatel26/Self-Evolving-AI-Agent-Harness (no licence, idea only, code written fresh). It turns a failed call followed by a working one into an example of the right first call. The wrap-up listed the failure and '(retried)', so the agent had to dig the fix out of the transcript.
+files: scripts/evergreen_wrapup.py (worked_after, same_job, describe_retry), scripts/test_evergreen.py, skills/evergreen-wrapup/SKILL.md
+Each E line now ends with `worked: <call>` when a later call of the same tool did the same job within 8 calls: the command for a shell, the changed arguments for any other tool, or 'the same call, later' when something in between fixed it. A call sent in the same batch as the failure is not a retry. `(retried)` now marks only the error that was retried, not every error of that tool.
+Hint, not proof: calls are matched by shared words, so a fix that rewrote the whole command, or used another tool, is missed.
+verified: 3 new tests. Held-out, public SWE-agent trajectories (MIT) labelled by hand before scoring: 9 of 12 pairs found, 0 wrong pairs, silent on both failures nobody retried; before, none was shown.

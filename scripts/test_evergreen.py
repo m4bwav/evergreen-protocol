@@ -3189,6 +3189,56 @@ class Wrapup(unittest.TestCase):
         self.assertEqual(h["tokens"]["turns"], 7)
         self.assertIn("C1:", ewu.render(h))
 
+    def _calls(self, td, *batches):
+        """A session of tool calls: each batch is sent at once, as (tool, input, error text or None) per call."""
+        lines, n = [{"type": "user", "message": {"content": "go"}}], 0
+        for batch in batches:
+            ids = [f"t{n + i}" for i in range(len(batch))]
+            n += len(batch)
+            lines.append({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": t, "name": tool, "input": inp} for t, (tool, inp, _) in zip(ids, batch)]}})
+            lines.append({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": t, "content": err or "ok", "is_error": err is not None}
+                for t, (_, _, err) in zip(ids, batch)]}})
+        f = Path(td) / "calls.jsonl"
+        f.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        return ewu.harvest(f)
+
+    def test_an_error_names_the_later_call_that_worked(self):
+        sh = lambda cmd, err=None: [("Bash", {"command": cmd}, err)]  # noqa: E731
+        with tempfile.TemporaryDirectory() as td:
+            worked = lambda *b: self._calls(td, *b)["errors"][0].get("worked")  # noqa: E731
+            self.assertEqual(ewu.harvest(WRAPUP_FIXTURE)["errors"][0]["worked"], ".venv/Scripts/python deploy.py --check")
+            self.assertIn("| worked: .venv/Scripts/python", ewu.render(ewu.harvest(WRAPUP_FIXTURE)))
+            self.assertEqual(worked(sh("grep -P 'a b' notes.txt", "error: -P"), sh("ls"), sh("grep -E 'a b' notes.txt")),
+                             "grep -E 'a b' notes.txt")
+            # the only changed argument of another tool is the lesson
+            mcp = lambda c, err=None: [("mcp__sec__facts", {"company": c, "metric": "revenue"}, err)]  # noqa: E731
+            self.assertEqual(worked(mcp("Google", "error: not found"), mcp("Alphabet")), "company: Google -> Alphabet")
+            self.assertEqual(worked(sh("make test", "error: x"), sh("vi a.c"), sh("make test")), ewu.SAME_CALL)
+            self.assertTrue(worked(sh("ed 'a\n  b'", "error: x"), sh("ed 'a\n    b'")).startswith("only spaces"))
+
+    def test_an_error_stays_without_a_working_call_when_none_did_its_job(self):
+        sh = lambda cmd, err=None: ("Bash", {"command": cmd}, err)  # noqa: E731
+        with tempfile.TemporaryDirectory() as td:
+            for later in ([sh("git status")], [sh("python other.py")], [sh("cd /work/site && ls")], [sh("")],
+                          [("Read", {"file_path": "build.py"}, None)], [sh("python build.py --all", "error: again")]):
+                h = self._calls(td, [sh("cd /work/site && python build.py", "error: boom")], later)
+                self.assertTrue(all("worked" not in e for e in h["errors"]), later)
+            # sent in the same batch, before the failure was known: not a retry
+            h = self._calls(td, [sh("python build.py", "error: boom"), sh("python build.py --all")])
+            self.assertNotIn("worked", h["errors"][0])
+            # past the window
+            h = self._calls(td, [sh("python build.py", "error: boom")], *[[sh(f"ls {i}")] for i in range(8)], [sh("python build.py")])
+            self.assertNotIn("worked", h["errors"][0])
+
+    def test_a_retry_marks_its_own_error_only(self):
+        sh = lambda cmd, err=None: [("Bash", {"command": cmd}, err)]  # noqa: E731
+        with tempfile.TemporaryDirectory() as td:
+            h = self._calls(td, sh("make a", "error: alpha"), sh("make a"), [("Read", {"file_path": "x"}, None)],
+                            sh("curl z", "error: beta"), [("Read", {"file_path": "y"}, None)])
+            self.assertEqual({e["line"]: e["retried"] for e in h["errors"]}, {"error: alpha": True, "error: beta": False})
+
     def _ship_session(self, td, ran_wrapup=False):
         tr = Path(td) / "s.jsonl"
         lines = [
