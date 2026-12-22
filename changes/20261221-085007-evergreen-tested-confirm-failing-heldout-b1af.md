@@ -1,7 +1,0 @@
-### T-20261221-3 · 2026-12-21 · tested --confirm-failing on simulated noisy suites · held-out · good edits kept 2.5% to 47.6%
-- Input: a seeded simulation that calls tested_gate directly: N cases, about 10% truly failing in the parent, each run flips any case with probability p; per trial a good edit (target fixed, nothing broken), a bad edit (target fixed, 1 to 3 cases broken) or a no-op; the parent list is one noisy run plus the reproduced target. Tuning family N=20, p=0.05, seeds 1 and 2; held-out family N=40, p=0.10 (the paper's judge-level flip rate), seed 101, fixed before the build. 1000 trials per edit kind.
-- Before (master 2870bbf, no rerun): tuning seed 1 good kept 37.5%, bad 1.4%, no-op 2.1% (seed 2: 36.2%, 1.8%, 1.6%); held-out good 2.5%, bad 0.2%, no-op 0.5%.
-- After (rerun of the target and the newly failing cases): tuning seed 1 good 82.6%, bad 3.5%, no-op 0.1% (seed 2: 83.7%, 4.7%, 0.2%); held-out good 47.6%, bad 6.2%, no-op 0.2%.
-- Reading: at judge-level noise the old gate rejected almost every good edit; with the rerun it separates good from bad edits, at the cost of more bad edits passing (a broken case passes the rerun at rate p). The remaining good-edit rejections are mostly true failures the noisy parent run missed. Simulation only; no real suite was rerun.
-- Self-test: 207 tests OK (1 skipped); test_tested_confirm_failing_tells_fragile_from_broken added.
-- led to: C-20261221-3

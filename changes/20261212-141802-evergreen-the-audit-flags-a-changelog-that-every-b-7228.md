@@ -1,5 +1,0 @@
-### C-20261212-2 · 2026-12-12 · The audit flags a changelog that every branch edits in place
-because: owner request 2026-12-12. Two open pull requests in one repository collided in a skill's CHANGELOG.md, and a survey of one machine found 16 of 18 repositories with evergreen units had no change files; nothing reported it.
-files: scripts/evergreen.py (checkout_top, in_place_flags, IN_PLACE_FLAGS; unit_flags, cmd_audit), scripts/test_evergreen.py (LogsEditedInPlace), protocol/PROTOCOL.md (section 2, Change files), skills/evergreen-audit/SKILL.md
-`no-change-files`: the unit's repository has no changes/ folder and the unit has no changelog fragments. `second-changelog`: the repository has change files, but the unit keeps a changelog of its own beside the repository's. The full audit lists every flagged unit; the session-start line reports the flag only for the repository the session is working in, with one line saying to give it change files first, in a pull request of its own.
-verified: python scripts/test_evergreen.py; an audit of that machine flags 34 of 39 units and leaves the two repositories with change files alone.
