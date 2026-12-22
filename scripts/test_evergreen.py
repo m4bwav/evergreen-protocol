@@ -3923,6 +3923,148 @@ class DocsAsTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, 1)
 
 
+class MovedPathsInDocs(unittest.TestCase):
+    """`docs` asks git what became of a path that is gone. harvestwright: 2608.03734 https://arxiv.org/abs/2608.03734 tier - 2026-12-22"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.r = Path(self.tmp.name) / "repo"
+        self.r.mkdir()
+        self.git("init", "-q")
+        for name in ("scripts/old.py", "scripts/dead.py", "scripts/keep.py", "setup/__init__.py", "guide.md", "report.html", "vendor/kit/README.md", "kept/a.md"):
+            self.put(name, "".join(f"{name} line {i}\n" for i in range(9)))
+        self.commit("one")
+        self.git("mv", "scripts/old.py", "scripts/mid.py")
+        self.git("mv", "guide.md", "handbook.md")
+        self.git("mv", "kept", "docs")
+        self.git("rm", "-qr", "scripts/dead.py", "setup", "report.html", "vendor")
+        head = self.git("rev-parse", "HEAD").strip()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},vendor/kit")
+        self.git("commit", "-qm", "two")
+        (self.r / "lib").mkdir()
+        self.git("mv", "scripts/mid.py", "lib/new.py")
+        self.git("commit", "-qm", "three")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *a, cwd=None):
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd or self.r, check=True, capture_output=True, text=True).stdout
+
+    def put(self, name, text):
+        (self.r / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.r / name).write_text(text, encoding="utf-8")
+
+    def commit(self, msg):
+        self.git("add", "-A")
+        self.git("commit", "-qm", msg)
+
+    def found(self, text, name="SKILL.md", **kw):
+        self.put(name, text)
+        return [(i["code"], i["message"].split(" on 2")[0]) for i in edocs.check(self.r, **kw)]
+
+    def test_moved_path_names_the_new_place_and_comes_first(self):
+        got = self.found("Run `scripts/never.py`, then `scripts/old.py` and `scripts/keep.py`.\n")
+        self.assertEqual(got, [("moved-path", "`scripts/old.py` moved to `lib/new.py`"),
+                               ("missing-path", "`scripts/never.py` is not in the repo, and git never had it here")])
+        self.assertRegex(edocs.check(self.r)[0]["message"], r" on \d{4}-\d\d-\d\d \([0-9a-f]{7,}\)$")
+
+    def test_deleted_path_says_when_even_if_its_folder_is_gone(self):
+        self.assertEqual(self.found("`scripts/dead.py`, `setup/__init__.py` and `setup/`\n"),
+                         [("missing-path", "`scripts/dead.py` is not in the repo: deleted"),
+                          ("missing-path", "`setup/__init__.py` is not in the repo: deleted"),
+                          ("missing-path", "`setup/` is not in the repo: deleted")])
+
+    def test_moved_folder(self):
+        self.assertEqual(self.found("See `kept/`.\n"), [("moved-path", "`kept/` moved to `docs/`")])
+
+    def test_bare_name_by_default_only_when_git_moved_it(self):
+        text = "Read `guide.md`; the run writes `report.html` and `other.json`.\n"
+        self.assertEqual(self.found(text), [("moved-path", "`guide.md` moved to `handbook.md`")])
+        self.assertEqual(len(self.found(text, names_all=True)), 3)
+
+    def test_records_only_with_all(self):
+        self.put("CHANGELOG.md", "`scripts/old.py` added\n")
+        self.put("docs/2026-01-02-plan.md", "`scripts/old.py`\n")
+        self.put("log/one.md", "`scripts/old.py`\n")
+        self.put("docs/releases/2.0/notes.md", "`scripts/old.py`\n")
+        self.put("tests/fixtures/plan.md", "`scripts/old.py`\n")
+        self.assertEqual(self.found("fine\n"), [])
+        self.assertEqual(len(self.found("fine\n", records=True)), 5)
+        self.assertEqual(len(edocs.check(self.r / "CHANGELOG.md")), 1)   # named by the caller, so read
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+            eg.main(["docs", str(self.r)])
+        self.assertIn("docs: clean; 5 record(s) not read", buf.getvalue())
+
+    def test_submodule_and_other_checkouts(self):
+        self.put("node_modules/x/README.md", "`scripts/never.py`\n")
+        self.put("copies/wt/.git", "gitdir: elsewhere\n")
+        self.put("copies/wt/scripts/dead.py", "")
+        self.put("copies/wt/README.md", "`scripts/never.py`\n")
+        self.assertEqual(self.found("`vendor/kit/README.md` and `scripts/dead.py`\n"), [("missing-path", "`scripts/dead.py` is not in the repo: deleted")])
+        self.assertEqual(self.found("`kit/README.md`\n", name="vendor/notes.md"), [("missing-path", "`scripts/dead.py` is not in the repo: deleted")])
+
+    def test_no_history_reads_as_before(self):
+        self.put("SKILL.md", "`scripts/old.py`\n")
+        self.put("scripts/more.py", "")
+        self.commit("four")
+        shallow = Path(self.tmp.name) / "shallow"
+        self.git("clone", "-q", "--depth", "1", self.r.as_uri(), str(shallow), cwd=self.tmp.name)
+        self.assertEqual([(i["code"], i["message"]) for i in edocs.check(shallow)], [("missing-path", "`scripts/old.py` is not in the repo")])
+
+    def test_an_empty_file_is_not_the_new_place_of_another(self):
+        self.put("scripts/__init__.py", "")
+        self.commit("four")
+        self.git("rm", "-q", "scripts/__init__.py")
+        self.put("docs/other.py", "")
+        self.commit("five")
+        self.assertEqual(self.found("`scripts/__init__.py`\n"), [("missing-path", "`scripts/__init__.py` is not in the repo: deleted")])
+
+    def test_a_path_that_git_ignores_is_not_missing(self):
+        import shutil
+        self.put("scripts/out/once.json", "x\n" * 9)
+        self.put("node_modules/x.js", "y\n" * 9)
+        self.git("add", "-f", "scripts/out/once.json", "node_modules/x.js")
+        self.git("commit", "-qm", "four")
+        self.git("rm", "-q", "--cached", "scripts/out/once.json", "node_modules/x.js")
+        shutil.rmtree(self.r / "scripts" / "out")
+        shutil.rmtree(self.r / "node_modules")
+        text = "`scripts/out/once.json`, `scripts/out/never.json`, `node_modules/` and `scripts/never.py`\n"
+        self.assertEqual(len(self.found(text)), 4)
+        self.put(".gitignore", "out/\nnode_modules\n")
+        self.assertEqual(self.found(text), [("missing-path", "`scripts/never.py` is not in the repo, and git never had it here")])
+
+    def test_a_path_beyond_a_symbolic_link(self):
+        """git files the file under its real place, and refuses to say whether it ignores a path that goes through a link."""
+        try:
+            os.symlink(self.r / "lib", self.r / "linked", target_is_directory=True)
+        except OSError:
+            self.skipTest("no symbolic links on this machine")
+        self.git("mv", "lib/new.py", "docs/newest.py")
+        self.put("lib/stay.py", "")
+        self.put(".gitignore", "out/\n")
+        self.commit("four")
+        self.assertEqual(self.found("`linked/none.py` writes `scripts/out/a.json`; `linked/new.py` reads it.\n"),
+                         [("moved-path", "`linked/new.py` moved to `docs/newest.py`"),
+                          ("missing-path", "`linked/none.py` is not in the repo, and git never had it here")])
+
+    def test_dots_that_stand_for_folders(self):
+        self.assertEqual(self.found("`scripts/.../dead.py` and `scripts/never.py`!"), [("missing-path", "`scripts/never.py` is not in the repo, and git never had it here")])
+        self.assertEqual(edocs.places_of("scripts/.../dead.py", [self.r], self.r)[0], "scripts/.../dead.py")   # Windows puts its real path on another drive
+
+    def test_a_unit_that_is_not_there_is_not_clean(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
+            capture(["docs", str(self.r / "no" / "such")])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("no such", err.getvalue())
+
+    def test_move_that_is_not_committed(self):
+        self.git("mv", "scripts/keep.py", "lib/keep.py")
+        self.put("scripts/more.py", "")
+        self.assertEqual(self.found("`scripts/keep.py`\n"), [("moved-path", "`scripts/keep.py` moved to `lib/keep.py` in a change that is not committed")])
+
+
 class DriftWatch(unittest.TestCase):
     """harvestwright: gh-essaymaster https://github.com/eyaltoledano/essaymaster tier - 2026-11-28"""
 
