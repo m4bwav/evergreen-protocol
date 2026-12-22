@@ -108,6 +108,13 @@ Best sources (primary first): code.claude.com/docs (plugins-reference, skills, h
 
 ## Findings log
 
+### R-20261222-4 · 2026-12-22 · Real checks come late; the interval rule should count the time that passed
+- Subject: how late real checks come, and what the interval rule makes of it. From the histories of 150 units: 407 checks came a median of 2 days after their date, 7.4 on average, 23% more than a week. The rule took the planned gap for the measured one, so a quiet check after 20 days moved a unit from 5 days to 6.25. Of 131 scheduled units 24 stood at five days or less, 20 of them after late checks.
+- Testing: `scripts/bench_intervals.py --late` draws its delays from those 407. Mean of seeds 1 to 3, nine classes, 730 days: the rule as it was 17.9 checks a year and a material change unseen 27.9% of the time; counting the time that passed, up to twice the plan, 12.3 checks and 31.3%. On time, both rules differ only by the jitter (47 against 42 checks a year, 15.8 against 16.5%). Tried and not taken: growing by half after a quiet check (13.7 checks, 21.4% in an eight-class mix where the old rule had 16.2 and 18.9%), a floor of five days for `fast` (15.4 and 19.1%).
+- Practice: a crawler that estimates a change rate uses the real gaps between visits, never the planned ones (Cho and Garcia-Molina, "Estimating frequency of change", ACM TOIT 3(3), 2003).
+- Track: subject, testing, practice. Sources: the units' own `evergreen.json` histories; https://doi.org/10.1145/857166.857170
+- magnitude 0.4 · applied: C-20261222-8
+
 ### R-20261222-3 · 2026-12-22 · Most names that match nothing never did (arXiv 2608.03734): ask git before calling a reference stale
 summary: ReCite (ASE '26) looks for function names in Linux kernel comments that match no definition. Of 83,241 mentions 8,258 matched nothing, and 86.9% of those had matched nothing when they were written either. It asks git which names once existed and has a model write a repair for those only; 50 of 75 submitted patches were accepted. Of the repairs that missed, 9 of 22 were comments that record history, where the old name is right. Limits: C code and one kernel, one model for the repairs. `docs` had the same noise with file paths, and the same two answers fit: ask git, and leave records alone. Not taken: a repair written by a model (git names the new place), and the check on function names: in the main documents of 126 repositories it found nothing stale.
 track: testing, practice. sources: arxiv.org/abs/2608.03734 (read in full; the replication package was not opened). magnitude: 0.2.
