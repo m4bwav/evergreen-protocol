@@ -1,0 +1,5 @@
+### C-20261222-1 · 2026-12-22 · tested --target refuses a run with fewer cases or unnamed failures
+because: harvest of https://github.com/ashishpatel26/Enterprise-Agent-Harness-Project-Template (MIT), whose eval baseline gate also passes when a case is deleted or skipped.
+files: scripts/evergreen.py (suite_shortfall, cmd_tested), scripts/test_evergreen.py (test_tested_target_refuses_a_run_it_cannot_compare), protocol/TESTING.md (section 5, step 6), skills/evergreen-tune/SKILL.md (re-run step)
+The gate compares the failing ids of two runs, so a case that was deleted, skipped or left out looked repaired: after a run of 10 cases with one failing, a run of 3 cases with --target was accepted and recorded. Two refusals, exit 3 with the state unchanged: FEWER CASES (fewer than the last recorded run) and UNNAMED FAILURES (more failures than ids). A grown suite still passes; runs without --target are recorded as before.
+verified: self-test OK, one new test; the 10 to 3 case run is refused and was accepted before.
