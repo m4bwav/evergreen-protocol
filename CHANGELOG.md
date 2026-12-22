@@ -1,5 +1,12 @@
 # Changelog: evergreen
 
+## 1.22.1 (2026-12-22)
+
+### C-20261222-9 · 2026-12-22 · Help texts for drift and bump
+because: these two were the only commands of evergreen.py without a line in `--help`, so an agent that read the list had to guess.
+files: scripts/evergreen.py
+verified: `evergreen.py --help` shows a line for every command.
+
 ## 1.22.0 (2026-12-22)
 
 ### C-20261222-8 · 2026-12-22 · A late check counts the time that passed
