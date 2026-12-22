@@ -1,5 +1,54 @@
 # Changelog: evergreen
 
+## 1.20.0 (2026-12-21)
+
+### C-20261221-5 · 2026-12-21 · The audit sees every unit: skills/ and plugins/ folders at any depth, one line for a bad file, due units first, and a registry that can be cleaned
+because: on one install twenty units in six repositories were ten days to two months overdue and no session had ever named them. The session-start walk stops two folders down, those units lay at three to five, and the registry did not hold them (a few had been registered at worktrees that were later deleted, most never). The same day a test's parameter table named evergreen.json ended the full table after 156 rows and hid every unit behind it, the second file to do that.
+files: scripts/evergreen.py (WALK_SKIP, WALK_CONTAINERS, looks_like_unit, is_packaged_copy, discover, unregistered, register, unregister, is_gone, unregister_gone, cmd_audit, cmd_unregister), scripts/test_evergreen.py (AuditSeesEveryUnit, eight tests), skills/evergreen-audit/SKILL.md (Steps 1 and 2), protocol/PROTOCOL.md (section 7)
+The walk follows `skills/` and `plugins/` folders below its depth limit, never enters `tests`, `fixtures` or `scratch`, and leaves out a packaged copy (`directory/skills/x` beside `skills/x`). A file that cannot be audited is one line and counts as `unreadable`; `--strict` fails on it. The session-start lines name due units before units that only carry a flag. The full audit names the units the registry does not hold and adds them with `--register`. `unregister` now also keeps later scans from listing the unit (`register` or `checked` brings it back), and `unregister --gone` drops entries whose folder was deleted, after copying registry.json.
+verified: the eight tests fail on the previous script and pass now, with the full suite. On that install the session-start walk lists 186 units instead of 131, entering 1905 folders instead of 1689 (0.43 s, was 0.33 s).
+
+### C-20261221-4 · 2026-12-21 · audit skips files named evergreen.json that are not units, and eval fixtures
+because: another tool's results file named evergreen.json, whose `files` was a count, ended `audit` and `audit --json` with an AttributeError
+files: scripts/evergreen.py (looks_like_unit, discover), scripts/test_evergreen.py (DiscoverWorktrees)
+The walk leaves out an evergreen.json whose `files` is not an object, and folders under evals/fixtures, whose frozen due dates were queued for refresh. A file that does not parse stays in, so a broken unit is still reported.
+verified: test_discover_skips_files_that_are_not_units; full suite, 208 tests
+
+### C-20261221-3 · 2026-12-21 · tested --confirm-failing: a rerun tells a fragile case from a broken one and a real repair from a lucky pass
+because: R-20261221-3, T-20261221-3
+files: scripts/evergreen.py (tested_gate confirm, cmd_tested, --confirm-failing), scripts/test_evergreen.py, skills/evergreen-tune/SKILL.md (Step 6), protocol/TESTING.md (section 5, step 6)
+One run of an unchanged skill flips some cases (3 to 10% in arXiv 2611.39847), and the gate rejected an edit on any single newly failing case. tested --target now takes --confirm-failing, the failing ids of one rerun of the target and the newly failing cases (empty when all passed): a case that failed only once prints FRAGILE and is not counted as broken, and a target that passed once and failed on the rerun is TARGET FRAGILE (exit 3, state unchanged). Without the flag the verdicts are as before, and a REGRESSED run adds a CONFIRM line saying which cases to rerun. Trade-off: a truly broken case that passes the rerun by chance now gets through, at the noise rate.
+verified: T-20261221-3
+
+### C-20261221-2 · 2026-12-21 · tested --target prints SCOPED RETRY when an edit fixed its target and broke 1 to 3 cases
+because: R-20261221-2, T-20261221-2
+files: scripts/evergreen.py (tested_gate, SCOPED_RETRY_MAX, cmd_tested reject message), scripts/test_evergreen.py, skills/evergreen-tune/SKILL.md (Step 6), protocol/TESTING.md (section 5, step 6)
+GUARD (arXiv 2611.23476) repairs an edit that fixed its target but broke a few cases by restating the new rule with an explicit when-condition, once, before rejecting it. The gate now prints a SCOPED RETRY line in that case (target passes, 1 to 3 cases newly failing); the verdict stays REGRESSED with exit 3 and the state is untouched, so nothing is accepted that was refused before. evergreen-tune and TESTING.md say to make that one retry, rerun the target and the broken cases, and keep it only if the gate accepts; otherwise undo and try a more general edit.
+verified: T-20261221-2
+
+### C-20261221-1 · 2026-12-21 · tested --compress-from: a compress pass keeps every case and saves 5% or more
+because: R-20261221-1, T-20261221-1. evergreen-tune suggested a second, shorter try after a clean run, but `tested` recorded it with no gate, so a shorter version that lost a case, or a reshuffle that saved nothing, was accepted silently.
+files: scripts/evergreen.py (unit_skill_tokens, compress_gate, `tested --compress-from REV`), scripts/test_evergreen.py (test_tested_compress_from_keeps_cases_and_needs_a_saving), protocol/TESTING.md (section 5, step 9), skills/evergreen-tune/SKILL.md (Step 6)
+`tested <unit> ... --compress-from REV` gates a compress pass the way EfficientSkill's second phase does (arXiv 2611.19823): NO ANCHOR when no suite run is on record, REGRESSED when a case that passed now fails (holdout tagged), NOT SHORTER when the unit's SKILL.md files (its own and every skills/<name>/SKILL.md) are under 5% fewer estimated tokens than at REV; each exits 3 and leaves the state alone. Line endings are normalised before counting. It does not combine with `--target`. Written from the paper's description; no code was released.
+verified: self-test 206 OK (1 skipped); T-20261221-1 held-out 4 of 4 right against 1 of 4 before.
+
+### C-20261212-3 · 2026-12-12 · Fragments take new entries of all four logs, not only the changelog
+because: owner request 2026-12-12. LEARNINGS.md, RESEARCH.md and TESTS.md are added to at the same spot by every branch, as CHANGELOG.md was; the owner asked for all four to stop being edited in place.
+files: scripts/evergreen.py (FRAGMENT_LOGS, LOG_DEFAULTS, fragment_log; fragment_paths, fragments_text, next_entry_id, check_links, lint, consolidation_due, search_corpus, cmd_stall), scripts/evergreen_changes.py (`new --log`, next_free, section_index, fold, fold_log), scripts/evergreen_sync.py (fragment_log_file; compute_changes, merge, _next_id), scripts/evergreen_worth.py (near_duplicates, DUP_ENTRY), scripts/test_evergreen.py (LogFragments), protocol/PROTOCOL.md (section 2), skills/evergreen-learn, evergreen-refresh, evergreen-test, evergreen-tune, evergreen-audit, changes/README.md
+The folder a unit names in `files.changelog_fragments` now holds new lessons, findings and test runs as well: `changes new <unit> --log learnings|research|tests` writes one with the next id, and the id in the heading says which log it is for. Each log's readers count its pending entries, and `changes fold` moves them to the top of `## Active`, `## Findings log` or `## Runs`, renumbering an id the log or its archive already holds. `next_entry_id` now gives a lesson id: `L-nnn` for a log edited in place, and a dated `L-YYYYMMDD-n` for a fragment (owner's choice, 2026-12-12), so two branches take the same lesson id only when both add one on the same day. `dup` and the merge's renumbering read a dated lesson id whole. `dup` no longer reads the template's commented example as a lesson. The setting keeps its name. Edits to an existing entry or section are still made in the log.
+verified: python scripts/test_evergreen.py; on a copy of this plugin, one pending entry per log folded under the right heading of each real log, with `links` unchanged.
+
+### C-20261212-2 · 2026-12-12 · The audit flags a changelog that every branch edits in place
+because: owner request 2026-12-12. Two open pull requests in one repository collided in a skill's CHANGELOG.md, and a survey of one machine found 16 of 18 repositories with evergreen units had no change files; nothing reported it.
+files: scripts/evergreen.py (checkout_top, in_place_flags, IN_PLACE_FLAGS; unit_flags, cmd_audit), scripts/test_evergreen.py (LogsEditedInPlace), protocol/PROTOCOL.md (section 2, Change files), skills/evergreen-audit/SKILL.md
+`no-change-files`: the unit's repository has no changes/ folder and the unit has no changelog fragments. `second-changelog`: the repository has change files, but the unit keeps a changelog of its own beside the repository's. The full audit lists every flagged unit; the session-start line reports the flag only for the repository the session is working in, with one line saying to give it change files first, in a pull request of its own.
+verified: python scripts/test_evergreen.py; an audit of that machine flags 34 of 39 units and leaves the two repositories with change files alone.
+
+### C-20261212-1 · 2026-12-12 · The plugin logs its own changes as one file per change
+because: owner request 2026-12-12. Every pull request added its entry at the top of CHANGELOG.md and set the version, so two open pull requests conflicted there; the union merge in .gitattributes is not applied when a host merges a pull request (section 10).
+files: evergreen.json (files.changelog_fragments), changes/README.md (new), AGENTS.md (Style), CHANGELOG.md (header), scripts/test_evergreen.py (FragmentsSync: the copied plugin already has changes/)
+The plugin's own unit opts into changelog fragments. A pull request adds one file in changes/ and leaves CHANGELOG.md and the version alone. A release folds the files in with `changes fold . --version X.Y.Z`, sets the version and pushes the tag.
+
 <!-- harvestwright: as-review-viewer https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/eval-viewer/generate_review.py tier A 2026-12-04 (review) -->
 ### C-20261204-14 · 2026-12-04 · `review` / `review-read`: failing eval cases go on an askwright page, one per screen, and the verdicts feed evergreen-tune
 because: a harvest of anthropics/skills skill-creator eval-viewer (Apache-2.0; method only, code written fresh): a review page showing one eval case per screen with its prompt, grades, the previous round and the earlier feedback, whose notes are saved to a file the next tuning round reads. evergreen-tune had no way to take the person's call on a borderline case; askwright already serves one question per screen and writes answers to disk. On 8 local units, 49 of 159 cases failed at least one run of their newest round; 43 have a previous round to show; 0 of 3271 runs still have a trace, so reply text is almost never available and the grader explanations carry the page.

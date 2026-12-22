@@ -8,6 +8,28 @@ Entry shape: `### T-YYYYMMDD-n · date · harness · env · passed/total`, then 
 
 ## Runs
 
+### T-20261221-3 · 2026-12-21 · tested --confirm-failing on simulated noisy suites · held-out · good edits kept 2.5% to 47.6%
+- Input: a seeded simulation that calls tested_gate directly: N cases, about 10% truly failing in the parent, each run flips any case with probability p; per trial a good edit (target fixed, nothing broken), a bad edit (target fixed, 1 to 3 cases broken) or a no-op; the parent list is one noisy run plus the reproduced target. Tuning family N=20, p=0.05, seeds 1 and 2; held-out family N=40, p=0.10 (the paper's judge-level flip rate), seed 101, fixed before the build. 1000 trials per edit kind.
+- Before (master 2870bbf, no rerun): tuning seed 1 good kept 37.5%, bad 1.4%, no-op 2.1% (seed 2: 36.2%, 1.8%, 1.6%); held-out good 2.5%, bad 0.2%, no-op 0.5%.
+- After (rerun of the target and the newly failing cases): tuning seed 1 good 82.6%, bad 3.5%, no-op 0.1% (seed 2: 83.7%, 4.7%, 0.2%); held-out good 47.6%, bad 6.2%, no-op 0.2%.
+- Reading: at judge-level noise the old gate rejected almost every good edit; with the rerun it separates good from bad edits, at the cost of more bad edits passing (a broken case passes the rerun at rate p). The remaining good-edit rejections are mostly true failures the noisy parent run missed. Simulation only; no real suite was rerun.
+- Self-test: 207 tests OK (1 skipped); test_tested_confirm_failing_tells_fragile_from_broken added.
+- led to: C-20261221-3
+
+### T-20261221-2 · 2026-12-21 · tested --target SCOPED RETRY on held-out CLI runs · held-out · 8/8
+- Input: a fresh scratch unit per run with a 7-case suite (g7 holdout), a recorded baseline failing g2 and g6, then one tested --target g2 run with a new failing list: 5 runs where the target passes and 1 to 3 cases newly fail (one holdout, one with spaces in the list, one with a duplicate id), one with 4 newly failing, one with the target still failing, one clean. One label was corrected after the first run (g6 was already failing, so 3 broke, not 4) and the 4-broken run was added then.
+- Before (master 980ed38), run twice with identical output: SCOPED RETRY named in 0 of 5 applicable runs; verdict, exit code and state handling right in 8 of 8.
+- After: named in 5 of 5, silent in 3 of 3 non-applicable runs, verdict, exit code and state handling right in 8 of 8 (unchanged).
+- Self-test: 206 tests OK (1 skipped); test_tested_target_gates_regressions_and_ties extended.
+- led to: C-20261221-2
+
+### T-20261221-1 · 2026-12-21 · `tested --compress-from` on four compress candidates of another author's bloated skill · held-out · 4/4
+- Input: a public bloated-skill eval fixture from another plugin (a release skill whose description repeats itself four times and 30 numbered steps), committed as the anchor in a scratch repository with a 5-case suite (c5 holdout) and one recorded 5/5 run. Candidates: dedupe the description (25.4% fewer characters, suite 5/5, should be kept); drop one step line (1.7%, 5/5, should be refused); drop steps 11 to 30 (33.2%, c2 now fails, refused); the dedupe with no run on record (refused).
+- Before (master f65fbcd), `tested` as evergreen-tune said to record the shorter try: 1 of 4 right, every candidate recorded with exit 0; run twice, same result. `tested --target c1` used for it: 2 of 4 (the reshuffle and the no-anchor run accepted).
+- After: `tested --compress-from HEAD`: 4 of 4 (ACCEPT 915 to 678 estimated tokens, NOT SHORTER 915 to 900, REGRESSED c2, NO ANCHOR).
+- Self-test: 206 tests OK (1 skipped), one new.
+- led to: C-20261221-1
+
 ### T-20261107-1 · 2026-11-07 · `worth skills/evergreen-test --ab --case action-7` (sonnet, 3 runs per arm, --setting-sources project) · owner-pc · 0/1
 - action-7 · action · undertrigger · the skill fired 0 of 3 with it present (it fired 2 of 3 on 2026-10-23); no run called `evergreen.py judge-sample`; all 6 runs, both arms, wrote their own sampling. Cost about $4.8. Next: evergreen-tune on the evergreen-test description (judge calibration wording), then re-run.
 - led to: none yet
