@@ -1319,16 +1319,76 @@ def check_links(d: Path, st: dict) -> list[str]:
 FM_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.S)
 
 
+DESC_MAX = 1024  # the Agent Skills limit: Copilot CLI drops a skill with a longer description, Codex cuts it there
+QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"\s*(?:#.*)?$', re.S), "'": re.compile(r"'(?:[^']|'')*'\s*(?:#.*)?$", re.S)}
+
+
+def yaml_value_fault(val: str) -> str | None:
+    """Why a strict YAML parser refuses this one value, or None."""
+    if val[:1] in QUOTED:
+        return None if QUOTED[val[:1]].match(val) else "its quotes do not close where the text ends"
+    if val[:1] in "[{":
+        return None if re.match(r"(?s)(?:\[[^\[\]{}]*\]|\{[^\[\]{}]*\})\s*(?:#.*)?$", val) else "text outside its brackets"
+    if val[:1] in "&*!%@`" or re.match(r"[-?:,\]}](?:\s|$)", val) or val[:1] in ",]}":
+        return "it starts with " + val[:1]
+    if val[:1] in "|>":
+        return "text on the line of the " + val[:1]
+    plain = re.split(r"\s#", val, maxsplit=1)[0]
+    return "a colon and a space in unquoted text" if re.search(r":(?:\s|$)", plain) else None
+
+
+def yaml_faults(text: str) -> list[str]:
+    """What a strict YAML parser refuses in the front matter. Claude Code and Codex mend part of it, so the author sees
+    a working skill while Copilot CLI, OpenCode, OpenClaw and pi drop it. Kept the same as tokenwright's rule ST027,
+    which was compared with PyYAML on 563 real files."""
+    out = ["a byte order mark before the first ---"] if text.startswith("\ufeff") else []
+    m = re.match(r"\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", text, re.S)
+    lines = m.group(1).splitlines() if m else []
+    seen, i = set(), 0
+    while i < len(lines):
+        ln = lines[i]
+        i += 1
+        if re.match(r" *\t", ln) and ln.strip():
+            out.append("a tab in the indentation")
+        k = re.match(r"([ \t]*)(?:- +)?([^\s:#'\"-][^\s:]*|'[^']*'|\"[^\"]*\"):(?:[ \t]+(.*))?$", ln)
+        if not k:
+            if ln.strip() and not ln.lstrip().startswith(("#", "- ")) and ln.strip() != "-":
+                out.append("a line that is no `key: value`: " + ln.strip()[:40])
+            continue
+        dent, key, val = len(k.group(1)), k.group(2), (k.group(3) or "").strip()
+        if not dent:
+            if key in seen:
+                out.append(f"{key} is given twice")
+            seen.add(key)
+        more = []  # deeper lines go on with this value, unless it is a map or a list of its own
+        while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > dent):
+            if not val or val.startswith("#"):
+                break
+            more.append(lines[i].strip())
+            i += 1
+        if val and not val.startswith("#") and not re.match(r"[|>][-+0-9]*\s*(?:#.*)?$", val):
+            fault = yaml_value_fault(" ".join([val] + more).strip())
+            if fault:
+                out.append(f"{key}: {fault}")
+    return sorted(set(out), key=out.index)
+
+
 def frontmatter_problems(path: Path) -> list[str]:
-    """Cowork's plugin validator rejects anything shaped like <tag> in a skill/agent description."""
+    """What keeps a skill or an agent from loading somewhere: YAML that strict parsers refuse, a description over the
+    limit, and anything shaped like <tag> in it, which Cowork's plugin validator rejects."""
     try:
         txt = path.read_text(encoding="utf-8", errors="replace")
     except Exception:
         return []
+    out = [f"{path.name}: front matter is not valid YAML, so agents with a strict parser drop the skill ({f}); quote the value"
+           for f in yaml_faults(txt)]
+    if path.name == "SKILL.md":
+        n = len(description_of(txt).encode("utf-16-le")) // 2
+        if n > DESC_MAX:
+            out.append(f"{path.name}: description is {n} characters, over the limit of {DESC_MAX} (Copilot CLI drops the skill, Codex cuts it)")
     m = FM_RE.match(txt)
     if not m:
-        return []
-    out = []
+        return out
     for line in m.group(1).splitlines():
         key = line.split(":", 1)[0].strip().lower()
         if key in ("description", "when_to_use") and re.search(r"<[^>\n]+>", line):
@@ -2975,32 +3035,36 @@ def cmd_lint(a):
 TRIGGER_COLLIDE = 0.8  # description pairs whose word sets overlap this much (Jaccard) are warned about
 
 
+def description_of(text: str) -> str:
+    """The description in a skill's front matter as the reader gets it: quotes off, folded lines joined."""
+    lines = text.lstrip("\ufeff").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return ""
+    desc, grab = [], False
+    for ln in lines[1:]:
+        if ln.strip() == "---":
+            break
+        if grab and (ln.startswith((" ", "\t")) or not ln.strip()):
+            desc.append(ln.strip())
+            continue
+        grab = False
+        m = re.match(r"description:\s*(.*)$", ln)
+        if m:
+            v = m.group(1).strip()
+            desc.append("" if re.fullmatch(r"[|>][-+0-9]*", v) else v)
+            grab = True
+    whole = " ".join(x for x in desc if x)
+    if whole[:1] == '"' and whole.endswith('"') and len(whole) > 1:
+        return whole[1:-1].replace('\\"', '"')
+    if whole[:1] == "'" and whole.endswith("'") and len(whole) > 1:
+        return whole[1:-1].replace("''", "'")
+    return whole
+
+
 def skill_descriptions(d: Path) -> list[str]:
     """The description of SKILL.md in the unit folder, or of every skills/*/SKILL.md for a plugin unit."""
     files = [d / "SKILL.md"] if (d / "SKILL.md").exists() else sorted(d.glob("skills/*/SKILL.md"))
-    out = []
-    for f in files:
-        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
-        if not lines or lines[0].strip() != "---":
-            continue
-        desc, grab = [], False
-        for ln in lines[1:]:
-            if ln.strip() == "---":
-                break
-            if grab and (ln.startswith((" ", "\t")) or not ln.strip()):
-                desc.append(ln.strip())
-                continue
-            grab = False
-            m = re.match(r"description:\s*(.*)$", ln)
-            if m:
-                v = m.group(1).strip()
-                if v in (">", "|", ">-", "|-"):
-                    v = ""
-                desc.append(v.strip("'\""))
-                grab = True
-        if any(desc):
-            out.append(" ".join(desc))
-    return out
+    return [x for x in (description_of(f.read_text(encoding="utf-8", errors="replace")) for f in files) if x]
 
 
 def trigger_words(text: str) -> set[str]:

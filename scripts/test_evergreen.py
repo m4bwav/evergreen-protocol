@@ -1086,6 +1086,54 @@ class Scaffold(unittest.TestCase):
         (d / "SKILL.md").write_text('---\nname: fm\ndescription: "builds a versioned zip"\n---\n# fm <ok in body>\n', encoding="utf-8")
         self.assertEqual(eg.frontmatter_problems(d / "SKILL.md"), [])
 
+    def test_front_matter_that_other_agents_refuse(self):
+        """Claude Code shows such a skill, agents with a strict parser drop it: its author never notices."""
+        head = lambda text, before="": eg.yaml_faults(before + "---\nname: demo\n" + text + "\n---\nbody: is: not read\n")
+        for good in ('description: "Fixes bugs: finds the cause"', "description: Fixes bugs. Use when asked", "description: >-\n  Fixes bugs: all\n  # kept",
+                     "metadata:\n  version: 1.0\n  note: 'a: b'", "allowed-tools: [Bash, Read]", "description: see http://x.y/z or a:b", "description: 'it''s: so'",
+                     'description: "say \\"a: b\\" now"  # note', "description: one\n  two", "# note: x: y\nlicense: MIT", "tags:\n  - one\n  - two",
+                     "description: it's fine", "license: MIT # note: x", "one:\n  a: 1\ntwo:\n  a: 2"):
+            with self.subTest(good):
+                self.assertEqual(head(good), [])
+        for bad, why in (("description: Fixes bugs: finds the cause", "description: a colon and a space in unquoted text"),
+                         ("description: one\n  two: three", "description: a colon and a space in unquoted text"),
+                         ("description: Use when:", "description: a colon and a space in unquoted text"),
+                         ("metadata:\n  note: a: b", "note: a colon and a space in unquoted text"),
+                         ("description: 'it's so'", "description: its quotes do not close where the text ends"),
+                         ('description: "Fixes" bugs', "description: its quotes do not close where the text ends"),
+                         ("argument-hint: [file] [mode]", "argument-hint: text outside its brackets"),
+                         ("description: @me", "description: it starts with @"),
+                         ("description: >- text", "description: text on the line of the >"),
+                         ("name: again", "name is given twice"),
+                         ("metadata:\n\tversion: 1", "a tab in the indentation"),
+                         ("just words", "a line that is no `key: value`: just words")):
+            with self.subTest(bad):
+                self.assertEqual(head(bad), [why])
+        self.assertEqual(head("license: MIT", before="\ufeff"), ["a byte order mark before the first ---"])
+        self.assertEqual(eg.yaml_faults("no header: here: at all"), [])
+
+    def test_lint_names_a_header_and_a_length_that_make_agents_drop_a_skill(self):
+        d = Path(self.tmp.name) / "plug"
+        (d / "skills" / "one").mkdir(parents=True)
+        (d / "agents").mkdir()
+        f, agent = d / "skills" / "one" / "SKILL.md", d / "agents" / "helper.md"
+        agent.write_text("---\nname: helper\ndescription: \"%s\"\n---\nbody\n" % ("x" * 1500), encoding="utf-8")
+        notes = lambda desc: (f.write_text(f"---\nname: one\ndescription: {desc}\n---\n# one\n", encoding="utf-8"),
+                              [n for n in eg.lint(d, {"kind": "plugin"}) if "SKILL.md" in n or "helper" in n])[1]
+        self.assertEqual(notes("\"Fixes bugs: finds the cause\""), [])
+        self.assertEqual(notes("Fixes bugs: finds the cause"), ["one/SKILL.md: front matter is not valid YAML, so agents with a strict parser drop the skill "
+                                                                "(description: a colon and a space in unquoted text); quote the value"])
+        self.assertEqual(notes('"%s"' % ("x" * 1024)), [])
+        self.assertEqual(notes('"%s"' % ("\\\"" * 1024)), [])  # an escaped quote is one character
+        self.assertEqual(notes('"%s"' % ("\U0001f600" * 513)), ["one/SKILL.md: description is 1026 characters, over the limit of 1024 (Copilot CLI drops the skill, Codex cuts it)"])
+        self.assertEqual(notes(">-\n  %s\n  %s" % ("x" * 512, "y" * 512)), ["one/SKILL.md: description is 1025 characters, over the limit of 1024 (Copilot CLI drops the skill, Codex cuts it)"])
+
+    def test_own_skills_load_in_every_agent(self):
+        root = eg.plugin_root()
+        found = list(root.glob("skills/*/SKILL.md")) + list(root.glob("agents/*.md"))
+        self.assertGreater(len(found), 10)
+        self.assertEqual([n for p in found for n in eg.frontmatter_problems(p)], [])
+
     def test_sh_hook_is_lf_everywhere(self):
         root = eg.plugin_root()
         hook = root / "scripts" / "evergreen-hook.sh"
@@ -2712,7 +2760,7 @@ class WorthUseful(unittest.TestCase):
             {"id": "action-2", "kind": "action", "evidence": {"type": "trace", "tool": "Bash", "input_match": "tool\\.py",
                                                               "or": {"type": "file", "path": "out.md"}},
              "baseline": "2026-09-01: skill absent, passed anyway"},
-            {"id": "action-3", "kind": "action", "evidence": {"type": "trace", "tool": "Bash", "input_match": "tool\.py",
+            {"id": "action-3", "kind": "action", "evidence": {"type": "trace", "tool": "Bash", "input_match": "tool\\.py",
                                                               "and": {"type": "file", "path": "out.md", "exists": True}}},
             {"id": "action-4", "kind": "action", "evidence": {"type": "file", "path": "out.md",
                                                               "check": "python evals/check.py out.md exits 0"}},

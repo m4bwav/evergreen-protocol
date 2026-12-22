@@ -19,7 +19,7 @@ If the user said "plain skill", "no maintenance", "one-off", or the topic has no
 
 ## Step 2: design the skill
 
-Use `skill-creator` if it is available for intent capture, the SKILL.md draft, and any evals. Otherwise follow its essentials: a pushy third-person description with concrete trigger phrases; an imperative body under 200 lines; detail in `references/`; deterministic work in `scripts/`; examples of output shape.
+Use `skill-creator` if it is available for intent capture, the SKILL.md draft, and any evals. Otherwise follow its essentials: a pushy third-person description with concrete trigger phrases, in double quotes and at most 1,024 characters (`EG lint` checks both; other agents drop the skill); an imperative body under 200 lines; detail in `references/`; deterministic work in `scripts/`; examples of output shape.
 
 While designing, separate two lists:
 
