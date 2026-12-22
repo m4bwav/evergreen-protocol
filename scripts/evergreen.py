@@ -1534,9 +1534,10 @@ def lint(d: Path, st: dict) -> list[str]:
         elif st.get("tier") != "none":
             plan = re.search(r"## Search plan(.*?)(?=^## |\Z)", txt, flags=re.S | re.M)  # the plan may be the last section
             body = plan.group(1) if plan else ""
-            # a track is a labelled block: a line that starts with its name and ends in a colon, or a heading
+            # a track is a labelled block: a line or a list item that starts with its name and a colon, or a heading
             missing = [t for t in SEARCH_TRACKS
-                       if not re.search(rf"^\s*(?:#+\s*|\*\*)?{t}\b[^\n]*:\s*\**\s*$", body, flags=re.M | re.I)]
+                       if not re.search(rf"^\s*(?:#+\s*{t}\b|(?:(?:[-*+]|\d+\.)\s+)?(?:\*\*)?{t}\b[^\n:]{{0,90}}:)",
+                                        body, flags=re.M | re.I)]
             if missing:
                 notes.append("RESEARCH.md: Search plan is missing the "
                              + ", ".join(missing) + " track" + ("s" if len(missing) > 1 else "")

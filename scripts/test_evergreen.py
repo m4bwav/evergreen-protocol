@@ -787,6 +787,25 @@ class Scaffold(unittest.TestCase):
         # the owner's own config is untouched, whatever address it holds (a fork has a real one)
         self.assertEqual((eg.plugin_root() / "evergreen.config.json").read_bytes(), cfg_before)
 
+    def test_lint_reads_search_tracks_in_every_usual_shape(self):
+        d = Path(self.tmp.name) / "shapes"
+        eg.main(["init", str(d), "--name", "shapes", "--topic", "t", "--tier", "moderate", "--standalone",
+                 "--last-checked", "2026-09-01"])
+        _, st = eg.load_state(d)
+        r = d / "RESEARCH.md"
+        full = r.read_text(encoding="utf-8")
+        head, rest = full.split("## Search plan", 1)
+        tail = rest[rest.find("\n## "):] if "\n## " in rest else ""
+        names = ("Subject", "Tooling", "Practice", "Testing")
+        shapes = {"list": "- {}:\n  - a query\n", "same line": "- {}: a query; another\n", "bold": "- **{}** (why): a query\n",
+                  "numbered": "1. {}: a query\n", "heading": "### {}\n\n- a query\n", "plain": "{}:\n\n- a query\n"}
+        for shape, line in shapes.items():
+            r.write_text(head + "## Search plan\n\n" + "".join(line.format(n) for n in names) + tail, encoding="utf-8")
+            self.assertEqual([n for n in eg.lint(d, st) if "Search plan" in n], [], shape)
+        r.write_text(head + "## Search plan\n\nLook at the subject, its tooling, the practice and testing.\n" + tail,
+                     encoding="utf-8")
+        self.assertTrue([n for n in eg.lint(d, st) if "Search plan is missing" in n], "words in a sentence are no plan")
+
     def test_lint_wants_all_four_search_tracks(self):
         d = Path(self.tmp.name) / "tracks"
         eg.main(["init", str(d), "--name", "tracks", "--topic", "t", "--tier", "moderate", "--standalone",
