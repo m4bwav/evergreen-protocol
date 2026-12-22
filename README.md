@@ -56,7 +56,6 @@ Official releases are on the repository's Releases page: each `vX.Y.Z` tag build
 ## Install
 
 New to this? Start with [Getting started](https://github.com/m4bwav/evergreen-protocol/wiki/Getting-Started): it walks through installing Git, Python and the plugin, step by step per OS.
-
 Prerequisites: [git](https://github.com/m4bwav/evergreen-protocol/wiki/Install-Git), [Python 3.9+](https://github.com/m4bwav/evergreen-protocol/wiki/Install-Python) (`python` on Windows, `python3` on macOS and Linux; on macOS that means the Xcode Command Line Tools or a python.org install), and [`gh`](https://github.com/m4bwav/evergreen-protocol/wiki/Install-GitHub-CLI) for pull requests. Nothing else: the scripts are stdlib only and the hooks are POSIX `sh`, which Claude Code on Windows runs through Git Bash.
 
 **From the repository (the normal way).** Open Claude Code and paste `templates/INSTALL-PROMPT-GIT.txt` (the repository URL is already in it). The agent clones the repository under a local marketplace root (`~/claude-plugins` unless one already exists), or pulls if the clone is there, registers the marketplace, installs or reinstalls with `claude plugin`, verifies with `claude plugin list`, and runs `where` and the first audit. Updating later is `python <clone>/scripts/evergreen.py pull` followed by a reinstall when it says skills or scripts changed. The repository is public (https://github.com/m4bwav/evergreen-protocol); cloning needs no account, and `gh auth login` once lets the clone open pull requests with its improvements.
@@ -186,7 +185,6 @@ Files written outside the project: the evergreen home folder (`~/.evergreen` by 
 Everything runs on your machine. The scripts are Python standard library only, with no analytics and no telemetry. They read and write markdown and JSON in the evergreen home folder, in the plugin's clone and in the units you register.
 
 Data leaves your machine by these routes only:
-
 - GitHub, through your own `git` and `gh`: pulls from the trunk repository, and, only after you answer yes to `contribute`, pushes and pull requests carrying the plugin's file diffs (never transcripts). Branch names, commit messages and pull request text carry the machine's name (its host name, or `EVERGREEN_ENV`). Setting `DO_NOT_TRACK` or `CI` turns contribution off.
 - Email, only if you switch the update route to email and set a recipient: through classic Outlook on Windows (its COM interface), Microsoft Graph (the Graph PowerShell module's own sign-in, with the `Mail.Send` scope), or SMTP (Gmail's server by default) with the user name and app password you put in `EVERGREEN_SMTP_USER` and `EVERGREEN_SMTP_PASS` or in a password file. The `compose-url` transport, when you choose it, opens a Gmail compose window in your browser for you to send by hand.
 - Web research: when a unit is refreshed, the agent reads public web pages with its own web search and fetch tools. The scripts fetch nothing for this.
