@@ -1134,6 +1134,15 @@ class Scaffold(unittest.TestCase):
         self.assertGreater(len(found), 10)
         self.assertEqual([n for p in found for n in eg.frontmatter_problems(p)], [])
 
+    def test_git_calls_take_no_optional_lock(self):
+        """A `git status` killed by a time limit leaves an empty index.lock, which blocks every later commit."""
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import evergreen, os; print(os.environ['GIT_OPTIONAL_LOCKS'])"
+        env = {k: v for k, v in os.environ.items() if k != "GIT_OPTIONAL_LOCKS"}
+        for given, want in ((None, "0"), ("1", "1")):  # a value the user set stays
+            r = subprocess.run([sys.executable, "-c", code, str(eg.plugin_root() / "scripts")], capture_output=True, text=True,
+                               env={**env, **({"GIT_OPTIONAL_LOCKS": given} if given else {})})
+            self.assertEqual(r.stdout.strip(), want, r.stderr)
+
     def test_sh_hook_is_lf_everywhere(self):
         root = eg.plugin_root()
         hook = root / "scripts" / "evergreen-hook.sh"
@@ -1153,7 +1162,8 @@ class Scaffold(unittest.TestCase):
     def test_plugin_own_unit_is_clean(self):
         root = eg.plugin_root()
         _, st = eg.load_state(root)
-        self.assertEqual(eg.check_links(root, st), [])
+        # two merged branches can hold the same id; `changes fold` renumbers it at the release, so it must not turn master red
+        self.assertEqual([n for n in eg.check_links(root, st) if "`changes fold` renumbers it" not in n], [])
         self.assertEqual([n for n in eg.lint(root, st) if "angle-bracket" in n], [])
         _, pst = eg.load_state(root / "profile")
         self.assertEqual(eg.check_links(root / "profile", pst), [])
