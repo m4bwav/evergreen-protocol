@@ -24,7 +24,7 @@ Read the main file (SKILL.md, or the doc) and anything it points to. Answer:
 - Tooling and practice: does the unit re-implement something the ecosystem now ships as a skill, plugin, MCP server or script? One pass of the tooling queries (PROTOCOL §4) answers that; the result goes into RESEARCH.md as the first tooling finding, and a supersession is worth telling the user about before converting.
 - Evidence: for a skill, what does its core action leave behind that a test could check (a tool call, a file, a remote record)? If the answer is nothing, the skill narrates and the first test will say so; note it now for Step 3.
 - Mode: can the unit reach the plugin's `protocol/` by relative path (it lives in or next to the plugin, or a repo that vendors it under `.agents/`)? Then link it. Otherwise, default to pointer mode (`--pointer`): `evergreen.json.protocol` is the word `plugin`, resolved through the store's registry to the one installed plugin, and a short `MAINTENANCE.md` says how to find it plus the few stable rules needed if it is missing. The unit then never changes when the protocol does. Use full standalone (`--standalone`, a complete `MAINTENANCE.md` copy) only for a unit that will travel to machines with no plugin at all.
-- Writable? If the folder is an installed copy (a Cowork plugin or saved skill, a marketplace install), convert the source folder instead and set `--source`.
+- Writable? If the folder is an installed copy (a Cowork plugin or saved skill, a marketplace install), convert the source folder instead and set `--source`. A saved skill with no source folder: use the data folder it already reads as the unit, with that absolute path in its Step 0 (L-008).
 
 ## Step 2: scaffold
 

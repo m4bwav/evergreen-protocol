@@ -30,7 +30,7 @@ This repo is the evergreen plugin: self-maintaining, self-proving skills and kno
 
 ## Boundaries
 
-- Always: run the self-test after touching `scripts/evergreen.py`; keep `templates/` and the standalone `MAINTENANCE.md.template` in sync with `protocol/` when the rules change.
+- Always: run the self-test after touching `scripts/evergreen.py`; keep `templates/` and the standalone `MAINTENANCE.md.template` in sync with `protocol/` when the rules change, and re-read every shipped skill against a changed template or rule (`audit --checks`), since the older ones were written before it (L-005). In tests, a stub for another tool copies its real output, every kind of line included (L-044).
 - Ask first: changing tier bounds or the interval rule (they are cited by every converted unit); adding a hook event; changing entry ID grammar.
 - Never: put secrets, addresses, or health details in `profile/`; write state into an installed copy instead of the `source` path.
 

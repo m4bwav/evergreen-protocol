@@ -1,0 +1,4 @@
+### C-20261221-7 · 2026-12-21 · Learnings consolidation: 26 active to 3, their rules moved where they are read
+because: 26 active entries over a limit of 25 (audit flag consolidate:26>25)
+files: LEARNINGS.md, LEARNINGS-ARCHIVE.md, protocol/TESTING.md (sections 1, 2 and 8), agents/evergreen-researcher.md, AGENTS.md, skills/evergreen-convert/SKILL.md
+Most entries were already a command, a check or a line in the docs; nine rules had no home and got one: decoys with their peer loaded, file evidence that must be new, a skill named on every case, a suite that ends on git status, names and definitions copied letter for letter, claims whose page may have gone, contributor rules for templates and stubs, a unit folder for a saved skill. L-030 now keeps what eleven harness lessons share. The one-line index of archived ids left LEARNINGS.md, since the link check reads the archive.
