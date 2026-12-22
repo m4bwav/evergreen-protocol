@@ -27,6 +27,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import zipfile
 from datetime import datetime
@@ -196,6 +197,80 @@ def current_files() -> dict[str, bytes]:
 
 def git_ok(repo: Path) -> bool:
     return eg.git(["rev-parse", "--is-inside-work-tree"], repo) == "true"
+
+
+# ---------- histories in the store (publish.json, merges.json) ----------
+# Nothing rebuilds these two, so a file that does not parse is kept beside the new one, never saved over.
+
+def read_history(p: Path, empty, ok):
+    """The data in `p`, or `empty` when there is no file yet. ValueError when it is damaged (not JSON, or `ok` says it
+    has another shape); OSError when it cannot be read right now, which says nothing about what is in it."""
+    try:
+        raw = p.read_bytes()
+    except FileNotFoundError:
+        return empty
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("nested too deep") from None
+    if not ok(data):
+        raise ValueError("not the expected kind of data")
+    return data
+
+
+def set_aside(p: Path) -> Path:
+    """Move a damaged file to `<name>.damaged-<time>` beside it, never over an earlier one."""
+    base, n = f"{p.name}.damaged-{datetime.now().strftime('%Y%m%d-%H%M%S')}", 1
+    while True:
+        kept = p.with_name(base if n == 1 else f"{base}-{n}")
+        try:
+            open(kept, "xb").close()  # claims the name: a rename replaces an existing file on POSIX
+            break
+        except FileExistsError:
+            n += 1
+    try:
+        os.replace(p, kept)
+    except OSError:
+        kept.unlink()
+        raise
+    return kept
+
+
+def replace_file(p: Path, text: str) -> None:
+    """Write through a temporary file in the same folder, so a crash cannot cut `p`. One exclusive open, not
+    tempfile.mkstemp: on Windows that tries again and again in a folder that refuses new files."""
+    tmp = p.with_name(f"{p.name}.{os.getpid()}-{time.time_ns()}.tmp")
+    with open(tmp, "xb") as f:
+        try:
+            f.write(text.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        except OSError:
+            f.close()
+            tmp.unlink()
+            raise
+    try:
+        os.replace(tmp, p)
+    except OSError:
+        tmp.unlink()
+        raise
+
+
+def update_history(p: Path, empty, ok, change) -> None:
+    """Apply `change` to the data in `p` and save it. The push or merge it records has already happened, so a file that
+    cannot be read or written costs the record and a line on stderr (notify.log in a detached run), never the caller."""
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = read_history(p, empty, ok)
+        except ValueError as e:
+            kept = set_aside(p)
+            print(f"[evergreen] {p} was damaged ({e}); kept as {kept.name}, starting a new one", file=sys.stderr)
+            data = empty
+        change(data)
+        replace_file(p, json.dumps(data, indent=2) + "\n")
+    except OSError as e:
+        print(f"[evergreen] this run is not recorded in {p}: {e}", file=sys.stderr)
 
 
 # ---------- baseline ----------
@@ -1507,14 +1582,11 @@ def merge(source: Path, trunk: Path | None = None, dry_run: bool = False, use_gi
     if not dry_run:
         rec = {"date": datetime.now().strftime("%Y-%m-%dT%H:%M"), "bundle": report["bundle"], "from_env": manifest.get("env"),
                "applied": len(report["applied"]), "union": len(report["union"]), "conflicts": len(report["conflicts"])}
-        mp = home() / "merges.json"
-        try:
-            log = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else []
-        except Exception:
-            log = []
-        log.append(rec)
-        mp.parent.mkdir(parents=True, exist_ok=True)
-        mp.write_text(json.dumps(log[-200:], indent=2) + "\n", encoding="utf-8")
+
+        def add(log: list) -> None:
+            log.append(rec)
+            del log[:-200]
+        update_history(home() / "merges.json", [], lambda d: isinstance(d, list), add)
         if not report["conflicts"] and trunk.resolve() == eg.plugin_root().resolve():
             take_baseline(note=f"after merge of {report['bundle']}", pack_id=(load_baseline() or {}).get("pack_id"))
             report["notes"].append("baseline advanced")
@@ -1746,29 +1818,23 @@ def publish_state_path() -> Path:
 
 
 def record_publish(entry: dict) -> None:
-    p = publish_state_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    st = {}
-    if p.exists():
-        try:
-            st = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            st = {}
-    hist = st.get("history") or []
-    hist.append(entry)
-    st["history"] = hist[-50:]
-    st["last"] = entry
-    p.write_text(json.dumps(st, indent=2), encoding="utf-8")
+    def add(st: dict) -> None:
+        st["history"] = ((st.get("history") or []) + [entry])[-50:]
+        st["last"] = entry
+    update_history(publish_state_path(), {}, publish_state_ok, add)
+
+
+def publish_state_ok(st) -> bool:
+    return isinstance(st, dict) and isinstance(st.get("history") or [], list) and isinstance(st.get("last") or {}, dict)
 
 
 def load_publish_state() -> dict:
     p = publish_state_path()
-    if p.exists():
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {}
+    try:
+        return read_history(p, {}, publish_state_ok)
+    except (OSError, ValueError) as e:  # only `where` reads it: say so and leave the file to the next publish
+        print(f"[evergreen] {p} cannot be read: {e}", file=sys.stderr)
+        return {}
 
 
 PORCELAIN_RE = re.compile(r"^([ MTADRCU?!]{1,2}) (.+)$")

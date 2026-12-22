@@ -2261,6 +2261,94 @@ class GitTransport(unittest.TestCase):
         self.assertIn("remote change", log); self.assertIn("L-901", log)
 
 
+class DamagedHistory(unittest.TestCase):
+    """publish.json and merges.json: a file that is there but not usable is never saved over."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        self.home, self.trunk, self.patch = t / "home", t / "trunk", t / "p.patch"
+        self.home.mkdir(); self.trunk.mkdir()
+        os.environ["EVERGREEN_HOME"] = str(self.home)
+        self.patch.write_bytes(es.unified("a.md", b"a\nb\n", b"a\nB\n").encode("utf-8"))
+
+    def tearDown(self):
+        os.environ.pop("EVERGREEN_HOME", None)
+        self.tmp.cleanup()
+
+    def _merge(self):
+        (self.trunk / "a.md").write_bytes(b"a\nb\n")
+        self.assertEqual(es.merge(self.patch, trunk=self.trunk, use_git=False)["applied"], ["a.md"])
+
+    def _each(self):
+        """(file, the call that records into it, a good file with three old records, a reader for the records)."""
+        old = [{"sha": f"s{i}"} for i in range(3)]
+        yield (self.home / "publish.json", lambda: es.record_publish({"sha": "new"}), json.dumps({"history": old, "last": old[-1]}, indent=2),
+               lambda d: d["history"])
+        yield self.home / "merges.json", self._merge, json.dumps(old, indent=2), lambda d: d
+
+    def _quietly(self, act) -> str:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            act()
+        self.assertEqual([p.name for p in self.home.glob("*.tmp")], [])
+        return err.getvalue()
+
+    def test_missing_then_round_trip(self):
+        for p, act, good, records in self._each():
+            with self.subTest(p.name):
+                self.assertEqual(self._quietly(act), "")
+                self.assertEqual(len(records(json.loads(p.read_text(encoding="utf-8")))), 1)
+                p.write_text(good, encoding="utf-8")
+                self.assertEqual(self._quietly(act), "")
+                got = records(json.loads(p.read_text(encoding="utf-8")))
+                self.assertEqual([r.get("sha") for r in got[:3]], ["s0", "s1", "s2"])
+                self.assertEqual(len(got), 4)
+                self.assertEqual(list(self.home.glob("*.damaged-*")), [])
+
+    def test_cut_off_or_wrong_type_is_kept_beside_the_new_file(self):
+        for p, act, good, records in self._each():
+            for data in (good[:60], "", "7", '{"history": 7}', "\udcff"):
+                with self.subTest(p.name, data=data):
+                    raw = data.encode("utf-8", "surrogateescape")
+                    before = set(self.home.glob("*.damaged-*"))
+                    p.write_bytes(raw)
+                    said = self._quietly(act)
+                    kept = set(self.home.glob("*.damaged-*")) - before  # several in one second: none replaces another
+                    self.assertEqual([k.read_bytes() for k in kept], [raw])
+                    self.assertEqual(said.count("\n"), 1, said)
+                    self.assertIn(kept.pop().name, said)
+                    self.assertEqual(len(records(json.loads(p.read_text(encoding="utf-8")))), 1)
+
+    def test_unreadable_or_unwritable_is_left_alone(self):
+        def refuse(name, real):
+            def call(first, *a, **k):
+                if Path(first).name == name:
+                    raise PermissionError(13, "in use", str(first))
+                return real(first, *a, **k)
+            return call
+        for p, act, good, _ in self._each():
+            p.write_text(good, encoding="utf-8")
+            whole = p.read_bytes()
+            for patches in ([(Path, "read_bytes"), (Path, "read_text")], [(es.os, "replace")]):
+                with self.subTest(p.name, patches=patches), contextlib.ExitStack() as st:
+                    for owner, name in patches:
+                        real = getattr(owner, name)
+                        fake = refuse(p.name, real) if owner is Path else unittest.mock.Mock(side_effect=PermissionError(13, "in use"))
+                        st.enter_context(unittest.mock.patch.object(owner, name, fake))
+                    said = self._quietly(act)
+                self.assertEqual(p.read_bytes(), whole)
+                self.assertEqual(list(self.home.glob("*.damaged-*")), [])
+                self.assertIn("not recorded", said)
+
+    def test_where_reads_a_damaged_publish_history_as_none(self):
+        p = self.home / "publish.json"
+        self.assertEqual(self._quietly(lambda: self.assertEqual(es.load_publish_state(), {})), "")
+        p.write_text("[1]", encoding="utf-8")
+        self.assertIn("cannot be read", self._quietly(lambda: self.assertEqual(es.load_publish_state(), {})))
+        self.assertEqual(p.read_text(encoding="utf-8"), "[1]")
+
+
 import evergreen_worth as ew  # noqa: E402
 
 GENERIC_SKILL = """---

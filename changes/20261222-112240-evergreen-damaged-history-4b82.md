@@ -1,0 +1,5 @@
+### C-20261222-8 · 2026-12-22 · A damaged publish or merge history is kept, never saved over
+because: `record_publish()` and `merge` read `publish.json` and `merges.json`, took "cannot be read or parsed" for "not there yet" and saved one new record over the file. The older records were gone without a word, also when the file was whole and only locked for a moment.
+files: scripts/evergreen_sync.py (read_history, set_aside, replace_file, update_history, load_publish_state), protocol/PORTABILITY.md, scripts/test_evergreen.py (DamagedHistory)
+A file that does not parse, or holds another kind of data, moves to `<name>.damaged-<time>` beside it, with one line on stderr (`notify.log` in a detached run). A file that cannot be read right now stays as it is and that run is not recorded in it. Both files are written through a temporary file and a rename. A file of the wrong kind used to raise after the push or the merge was done, so the baseline did not advance; now it cannot.
+verified: made-up files, cut off, of the wrong type and locked, before and after; the new tests fail on the old code; full suite.
