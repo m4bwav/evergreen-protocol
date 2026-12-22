@@ -1064,6 +1064,11 @@ def unregistered(units: list[Path]) -> list[Path]:
 
 # ---------- codemaps ----------
 
+# `git status` takes .git/index.lock only to save a refreshed index. The time limit below, or the hook's own, can kill it on
+# a busy drive; the empty lock then stays and every later commit in that repository fails. So: no lock git can do without.
+os.environ.setdefault("GIT_OPTIONAL_LOCKS", "0")
+
+
 def git(args: list[str], cwd: Path) -> str | None:
     try:
         r = subprocess.run(["git"] + args, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)

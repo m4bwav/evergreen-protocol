@@ -4,4 +4,4 @@
 - After (99ac472): 12 of 12.
 - An independent check then found that a SKILL.md cut to its frontmatter without a final newline was still accepted, and that the advice for an anchor run without ids led nowhere. Second held-out input after both changes: one skill of another plugin (about 3,400 estimated tokens), a 7-case suite with one known failure, ten candidates (four emptied files, LF, CRLF, BOM and two bare fences; three good cuts, two of them without a final newline; three runs against an anchor recorded without its id). Master 8c44ce4: 4 of 10. After (e5123dc): 10 of 10.
 - Self-test: 220 tests OK (1 skipped), one new, most of whose refusals are recorded by master.
-- led to: C-20261222-1
+- led to: C-20261222-4
