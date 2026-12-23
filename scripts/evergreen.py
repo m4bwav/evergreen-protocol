@@ -2169,6 +2169,12 @@ def export_case(case: dict, data: dict) -> tuple[str, dict[str, str], list[str]]
                                               "PASS if the reply meets every one of these:\n" + "\n".join(f"- {j}" for j in judged)
                                               + "\nFAIL if any is missing or contradicted.\n" + JUDGE_RULE
                                               + (f"\nReference answer (a correct reply says this; its wording may differ):\n{ref}" if ref else ""))
+                import evergreen_probe as epr
+                miss = epr.unseen("\n".join(f"- {j}" for j in judged), prompt)
+                if miss:
+                    notes.append(f"{case.get('id')}: the judge is shown the last message only and needs {miss[0]['needs']} for "
+                                 f"\"{miss[0]['asks'].lstrip('- ')[:120]}\"" + (f" and {len(miss) - 1} more" if len(miss) > 1 else "")
+                                 + f"; {epr.FOCUS_HINT.split(': ', 1)[1]}")
     banned = [str(x) for x in case.get("disallowed_tools") or []]  # Claude Code 2.1.299+; e.g. ["Agent"] keeps the work in the trace
     head = (f"---\nmax_turns: {turns}\ntimeout_seconds: {timeout}\nallowed_tools: [{', '.join(tools)}]\n"
             + (f"disallowed_tools: [{', '.join(banned)}]\n" if banned else "") + f"runs: {runs}\n---\n\n")

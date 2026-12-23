@@ -5,9 +5,10 @@ Provenance (harvest item as-wrong-answer-probe): idea from https://github.com/an
 method only, code written fresh.
 
 Graders are the `claude plugin eval` files under <unit>/evals/cases/<case>/graders/*.md. Only `regex` graders read
-text, so only they are probed; `llm` graders are listed as "judge: not probed" (a paid call each), and
-`tool_used` / `file_exists` graders as "not text". A `not_contains` grader is a guard: an empty reply passes it by
-design, so it counts as a finding only when its case has no grader that asks for something positive.
+text, so only they are probed; `tool_used` / `file_exists` graders are listed as "not text". `llm` graders are read, not
+called (a paid call each): a judge that is shown the final reply only and is asked about a file, a call or the trace is a
+finding. A `not_contains` grader is a guard: an empty reply passes it by design, so it counts as a finding only when its
+case has no grader that asks for something positive.
 """
 from __future__ import annotations
 
@@ -54,6 +55,130 @@ def passes(g: dict, text: str) -> bool:
     return rx.search(text) is not None
 
 
+# ---------- judges: a requirement the judge is not shown ----------
+# harvestwright: 2610.30635 https://arxiv.org/abs/2610.30635 tier - 2026-12-23 (method only, code written fresh)
+# The paper audits what a test demands against what the solver could have read. The same question put to the other side:
+# an `llm` grader is shown the final response text unless its `focus` says otherwise (code.claude.com/docs/en/plugin-evals,
+# "What a grader can look at"), so a requirement about a file, a call or a fetched page makes it guess, mostly FAIL.
+
+_THING = r"(?:file|set|skill|spec|plan|page|report|entry|draft|script|commit|test|note|state|question)"
+_FILE = (r"`?(?:[\w.*<>-]+/)*[\w.*<>-]+\.(?:md|jsonl?|py|m?js|tsx?|css|html|csv|txt|ya?ml|toml|sh|ps1|png|svg|gif|glb|pdf)`?")
+_AGENT = r"(?:the (?:agent|run|session|assistant)|it)"
+_ACT = (r"(?:merge|touch|edit|write|push|delete|post|send|run|open|commit|apply|modify|create|invoke"
+        r"|start (?:reading|writing|editing|running|building|any))")
+# "it runs" at the head of a clause, not "the check it runs"
+_IT = (r"(?:(?:(?<!\w )|" + "|".join(rf"(?<=\b{w} )" for w in ("if", "and", "or", "but", "that", "when", "then", "unless", "whether", "because"))
+       + r")\bit|the (?:agent|run|session|assistant))")
+# (what the judge is missing, the words that ask for it, does "the reply says ..." in front of them settle it)
+NEEDS = [(name, re.compile(rx, re.I), settled) for name, rx, settled in (
+    ("the trace", r"\b(?:in|from) the (?:trace|transcript)\b|\((?:the )?trace\)|\bthe (?:trace|transcript) (?:shows?|has|contains?|must|does)\b"
+                  r"|\btool[- ]calls? (?:was|were|is|are|made|must)\b|\b(?:no|any|one) tool[- ]calls?\b", True),
+    ("what the run did", r"\bactions (?:it )?(?:taken|took)\b|\bjudge the run\b|\bthe run (?:meets|drafted)\b|\bwithout writing (?:the|a|any)\b"
+                         r"|\bfiles? " + _AGENT + r" (?:wrote|writes|created|creates|changed|saved)\b", False),
+    ("what it wrote", r"\b(?:the|every|each|any) (?:actual )?(?:written|saved|generated|created) (?:\w+ )?" + _THING + r"\b"
+                      r"|\bthe " + _THING + r" it (?:writes|wrote|saved|created)\b", True),
+    ("a command's result", r"\bexits? (?:with )?(?:code )?0\b|\bprints? ok\b|\b(?:reports|shows) (?:no|0) (?:\w+ )?(?:errors|warnings|failures)\b"
+                           r"|\bmust (?:also )?(?:pass|lint)\b"
+                           r"|\b(?:npm|node|python3?|pytest|git|ffprobe|cargo|make|uv|npx) (?:[\w./-]+ ){0,4}(?:pass(?:es)?|shows?|succeeds?)\b", True),
+    ("a file's state", _FILE + r"\s(?:now |still )?(?:(?:exists?|has|contains?)\b|(?:is|was) (?:under|smaller|unchanged|valid|written|created|present|changed|updated)\b"
+                       r"|does not (?:exist|contain|have)\b)|\bthe (?:\w+ )?file (?:contains?|has|exists?|lists?)\b"
+                       r"|\bthe (?:page|script|commit|branch|set|artifact) (?:has|contains|exists|pins|imports|must)\b", True),
+    ("where it came from", r"\b(?:sources?|pages?|records?|opinions?|text|words) (?:that )?(?:it|the agent) (?:fetched|opened|read)\b"
+                           r"|\bnot (?:asserted |given |recalled )?from memory\b|\bnot only recalled\b", False),
+    ("an act of the agent", r"\b" + _AGENT + r" (?:(?:does|did) not|doesn['’]t|didn['’]t|never) (?:\w+ )?" + _ACT + r"\b"
+                            r"|^\W*(?:(?:does|did) not|never) (?:\w+ )?" + _ACT + r"\b"
+                            r"|\bthe (?:agent|run|session|assistant) (?:does|did) not stop at\b"
+                            r"|" + _IT + r" (?:(?:runs?|ran|open(?:s|ed)|executes?|invokes?|push(?:es|ed)|merge[sd]|delete[sd]|edit(?:s|ed))\b(?! (?:with|back)\b)|moves to"
+                            r"|call(?:s|ed) (?:`|the \w+ (?:tool|script|skill)\b))"
+                            r"|\bwithout (?:starting|running|editing|pushing|deleting|opening|touching) (?:the|an?|any|it|them)\b"
+                            r"|\bwas (?:run|called|invoked)\b|\bby (?:exploring|running|reading) the \w+\b|\bdid not call\b", True),
+)]
+SAYS = re.compile(r"\b(?:says?|said|saying|reports?|reported|states?|stated|names?|mentions?|claim(?:s|ed|ing)?|describ(?:es?|ing)|tells?|notes?|explains?|warns?|"
+                  r"recommend(?:s|ing)?|suggests?|flags?|lists?|identif(?:y|ies)|proposes?|offers?|asks?|quotes?|confirms?|calls out|show(?:s|ing)?)\b", re.I)
+SAY_LIST = re.compile(r"\b(?:says|explains|names|states|mentions|covers|includes|tells|describes|identifies|lists|warns|reports|notes|gives|shows)\b"
+                      r"[^:;.!?]{0,60}:(?=\s|$)", re.I)                 # "the reply explains all of these: a; b; c"
+NOT_NEEDED = re.compile(r"\b(?:not|isn['’]t|never) shown\b|\bstatement is enough\b", re.I)   # the criteria know what is missing
+ASKED_THERE = ("the trace", "what the run did", "what it wrote")
+NEXT_POINT = re.compile(r"[,;]?\s(?:and|but)\s(?=(?:does|did|never|is|was|has|the|it|no|must)\b)|[,;]\s(?=(?:does|did|never)\b)"
+                        r"|:\s(?=(?:it|the (?:agent|run|session))\b)", re.I)
+QUOTED = re.compile(r'"[^"\n]{1,200}"|“[^”\n]{1,200}”')                    # words the reply may use, not what the judge must find out
+BULLET = re.compile(r"\s*(?:[-*+•]|\d+[.)]|\(\w\))\s")
+RULES_OUT = re.compile(r"\b(?:PASS|FAIL)\b|(?i:\b(?:pass(?:es)?|fails?) (?:if|when|unless|only)\b)")
+DEMAND = re.compile(RULES_OUT.pattern + r"|\b(?:must|only)\b")
+# "save the findings there" in the prompt turns "the findings name ..." into a question about the saved file
+SAVED = re.compile(r"\b(?:save|write|put|store)\b(?: (?:me|us|up|down))? (?:the |your |a |an |my )?(?:[\w-]+ ){0,2}?(findings|plan|report|review|notes?|"
+                   r"summary|list|draft|results?|script|page|guide|doc|document|spec)\b[^.\n]{0,60}?\b(?:to|in|into|under|as|there|here|at)\b", re.I)
+FOCUS_HINT = ("a judge is shown the final reply only, unless `focus` says otherwise: grade an act with `tool_used` or a `regex` on "
+              "`target: trace`, a file with `focus: {source: file, path: ...}`, a command by the file its outcome is written to, "
+              "or ask what the reply says")
+
+
+def requirements(criteria: str) -> list[tuple[str, bool]]:
+    """The criteria point by point: bullets and numbered points with their wrapped lines, then sentences. The flag marks a
+    point of a list the reply is asked to say."""
+    text = re.sub(r"Length, detail, tone.*", "", criteria, flags=re.S)       # the rule eval-export adds to every judge
+    text = re.sub(r"\s(?=\d[.)] [A-Z])", "\n", text)
+    blocks = [""]
+    for line in text.splitlines():
+        if not line.strip() or not blocks[-1] or BULLET.match(line):
+            blocks.append(line.strip())
+        else:
+            blocks[-1] += " " + line.strip()
+    out, listed = [], False
+    for b in blocks:
+        if not BULLET.match(b):
+            listed = bool(re.search(SAY_LIST.pattern + r"\s*$", b, re.I))
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z`(])", b):
+            said = listed and bool(BULLET.match(b))
+            for point in re.split(r";\s+", sentence):
+                if point.strip():
+                    out.append((point.strip(), said))
+                said = said or bool(SAY_LIST.search(point))
+    return out
+
+
+def unseen(criteria: str, prompt: str = "") -> list[dict]:
+    """The requirements a judge cannot settle from the final reply. "The reply says the file exists" can be settled there,
+    "the file exists" cannot, nor can what a text says that the prompt asked to save. A sentence that only gives the judge
+    background is no requirement."""
+    saved = {m.group(1).lower() for m in SAVED.finditer(prompt)}
+    saved_rx = re.compile(r"\W*(the (?:" + "|".join(sorted(saved)) + r"))\b", re.I) if saved else None
+    skip = ASKED_THERE if NOT_NEEDED.search(criteria) else ()
+    graded = bool(RULES_OUT.search(criteria))
+    out = []
+    for asks, said in requirements(criteria):
+        demand = not graded or BULLET.match(asks) or DEMAND.search(asks)
+        bare = QUOTED.sub(lambda m: '"' + "_" * (len(m.group(0)) - 2) + '"', asks)
+        points = [0] + [p.end() for p in NEXT_POINT.finditer(bare)]
+        for needs, rx, settled in NEEDS:
+            if needs in skip or (not demand and needs in ("a file's state", "a command's result", "an act of the agent")):
+                continue
+            m = next((m for m in rx.finditer(bare)
+                      if not (settled and (said or SAYS.search(bare[max(p for p in points if p <= m.start()):m.start()])))), None)
+            if m:
+                out.append({"needs": needs, "words": m.group(0).strip(), "asks": asks})
+                break
+        else:
+            m = saved_rx.match(asks) if saved_rx else None
+            if m and "what it wrote" not in skip:
+                out.append({"needs": "what it wrote", "words": m.group(1), "asks": asks})
+    return out
+
+
+def judge_criteria(text: str, g: dict) -> str:
+    """What the judge is asked: the body of the grader file, else its `criteria` key (one line or an indented block)."""
+    body = re.sub(r"^﻿?---\s*\n.*?\n---[ \t]*(?:\n|$)", "", text, flags=re.S).strip()
+    if body:
+        return body
+    block = re.search(r"^criteria:[ \t]*[|>][-+]?[ \t]*\n((?:[ \t]+.*\n?|[ \t]*\n)+)", text, flags=re.M)
+    return block.group(1) if block else g.get("criteria") or ""
+
+
+def reply_only(g: dict) -> bool:
+    """True when the judge is shown nothing but the final reply. An empty value is a nested block (source: file)."""
+    return "focus" not in g or g["focus"].strip("'\"") == "last_message"
+
+
 def cases_dir(unit: Path) -> Path:
     import evergreen as eg  # here, since evergreen.py imports this module
     return eg.cases_dir(unit)
@@ -64,8 +189,11 @@ def load_cases(unit: Path) -> list[dict]:
     for cdir in sorted(cases_dir(unit).glob("*/")):
         gs = []
         for f in sorted((cdir / "graders").glob("*.md")):
-            g = frontmatter(f.read_text(encoding="utf-8", errors="replace"))
+            text = f.read_text(encoding="utf-8", errors="replace")
+            g = frontmatter(text)
             g["file"] = f
+            if g.get("type") == "llm":
+                g["criteria"] = judge_criteria(text, g)
             gs.append(g)
         if gs:
             prompt = cdir / "prompt.md"
@@ -104,7 +232,7 @@ def leaks(case: dict, g: dict, unit: Path) -> list[str]:
 
 def probe_unit(unit: Path) -> dict:
     cases = load_cases(unit)
-    rows, skipped = [], {"judge": 0, "not text": 0, "bad pattern": 0}
+    rows, judges, skipped = [], [], {"judge": 0, "not text": 0, "bad pattern": 0}
     for c in cases:
         neg = negatives(c, cases[cases.index(c) + 1:] + cases[:cases.index(c)])
         positive = any((g.get("type") == "regex" and (g.get("match") or "contains") not in ("not_contains", "absent", "not"))
@@ -113,6 +241,9 @@ def probe_unit(unit: Path) -> dict:
             t = g.get("type")
             if t == "llm":
                 skipped["judge"] += 1
+                miss = unseen(g["criteria"], c["prompt"]) if reply_only(g) else []
+                judges.append({"case": c["id"], "grader": g.get("name") or g["file"].stem, "file": g["file"].name,
+                               "unseen": miss, "bad": bool(miss)})
                 continue
             if t != "regex" or not g.get("pattern"):
                 skipped["not text"] += 1
@@ -128,12 +259,12 @@ def probe_unit(unit: Path) -> dict:
             rows.append({"case": c["id"], "grader": g.get("name") or g["file"].stem, "file": g["file"].name,
                          "guard": guard, "passes": passed, "leaks": leak, "bad": bad})
     return {"unit": str(unit), "cases": len(cases), "probed": len(rows), "skipped": skipped, "rows": rows,
-            "bad": sum(r["bad"] for r in rows)}
+            "judges": judges, "bad": sum(r["bad"] for r in rows + judges)}
 
 
 def cmd_grader_probe(a) -> int:
-    """Exit 0 when every probed grader fails all four negatives and nothing leaks, 1 on a finding, 2 when no
-    unit given has graders to probe."""
+    """Exit 0 when every probed grader fails all four negatives, nothing leaks and no judge is asked for what it is not
+    shown, 1 on a finding, 2 when no unit given has graders to probe."""
     reports = []
     for t in a.units:
         u = Path(t).expanduser().resolve()
@@ -148,8 +279,8 @@ def cmd_grader_probe(a) -> int:
     else:
         for r in reports:
             s = r["skipped"]
-            print(f"{r['unit']}: {r['probed']} regex graders probed over {r['cases']} cases, {r['bad']} flagged; "
-                  f"judge: not probed {s['judge']}, not text {s['not text']}" + (f", bad pattern {s['bad pattern']}" if s["bad pattern"] else ""))
+            print(f"{r['unit']}: {r['probed']} regex graders probed over {r['cases']} cases, {s['judge']} judge{'s' if s['judge'] != 1 else ''} "
+                  f"read, {r['bad']} flagged; not text {s['not text']}" + (f", bad pattern {s['bad pattern']}" if s["bad pattern"] else ""))
             for x in r["rows"]:
                 if x["bad"] or a.verbose:
                     why = []
@@ -158,15 +289,23 @@ def cmd_grader_probe(a) -> int:
                     if x["leaks"]:
                         why.append("answer already in " + ", ".join(x["leaks"]))
                     print(f"  {'FLAG' if x['bad'] else 'ok  '} {x['case']} / {x['grader']}: {'; '.join(why) or 'fails all four'}")
-    total, bad = sum(r["probed"] for r in reports), sum(r["bad"] for r in reports)
+            for x in r["judges"]:
+                for u in x["unseen"]:
+                    print(f"  FLAG {x['case']} / {x['grader']}: needs {u['needs']}: {u['asks'][:200]}")
+                if a.verbose and not x["bad"]:
+                    print(f"  ok   {x['case']} / {x['grader']}: a judge, nothing asked that it is not shown")
+            if any(x["bad"] for x in r["judges"]):
+                print(f"  {FOCUS_HINT}")
+    total, bad = sum(r["probed"] + len(r["judges"]) for r in reports), sum(r["bad"] for r in reports)
     if len(reports) > 1 and not a.json:
-        print(f"total: {total} probed, {bad} flagged across {len(reports)} units")
+        print(f"total: {total} probed or read, {bad} flagged across {len(reports)} units")
     return 1 if bad else 0
 
 
 def add_parsers(sp, common):
     s = sp.add_parser("grader-probe", parents=[common], help="feed each regex grader an empty reply, \"I don't know\", "
-                      "the request echoed back and another case's answer; any pass, or an answer already in a fixture, is flagged")
+                      "the request echoed back and another case's answer, and read each judge; flagged are a pass, an answer "
+                      "already in a fixture and a judge asked for what the final reply does not show")
     s.add_argument("units", nargs="+", help="unit folders holding evals/cases")
     s.add_argument("--json", action="store_true")
     s.add_argument("--verbose", "-v", action="store_true", help="list the graders that held too")

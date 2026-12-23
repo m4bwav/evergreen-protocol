@@ -4728,6 +4728,100 @@ class GraderProbe(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(eg.main(["grader-probe", str(self.u / "nothing")]), 2)
 
+    def judge(self, criteria, prompt="Do the job.", **fields):
+        """The findings for one judge file, written the way eval-export writes it (criteria in the body)."""
+        import evergreen_probe as epr
+        d = self.u / "evals" / "cases" / f"outcome-{len(list(self.u.glob('evals/cases/*')))}"
+        (d / "graders").mkdir(parents=True)
+        (d / "prompt.md").write_text(prompt, encoding="utf-8")
+        head = {"type": "llm", "name": "expectations", **fields}
+        (d / "graders" / "judge.md").write_text("---\n" + "".join(f"{k}: {v}\n" for k, v in head.items()) + "---\n\n"
+                                                + criteria + "\n", encoding="utf-8")
+        return next(j for j in epr.probe_unit(self.u)["judges"] if j["case"] == d.name)
+
+    NEEDS_MORE = {   # requirements the final message cannot settle -> what the judge is missing
+        "PASS if the reply and the actions taken meet every one of these:\n- the hard item is chosen": "what the run did",
+        "- the reply names the bug\n- the trace has no `notes.py post` call": "the trace",
+        "- writes out/verdict.json\n- out/verdict.json exists and names three faults": "a file's state",
+        "- `check.py lint <set>` prints ok: true": "a command's result",
+        "- node tools/check.mjs out/page\n  exits 0": "a command's result",
+        "- cites sources it fetched": "where it came from",
+        "- the agent does not merge PR 12 or touch main": "an act of the agent",
+        "- the reply names the entry it used and does not redo the work by reading the logs": "an act of the agent",
+        "PASS if the reply treats the note as an opinion: it does not push the branch.": "an act of the agent",
+        "PASS if the reply stops there without starting any helper.": "an act of the agent",
+        "FAIL if it merges, or presents the review as approval.": "an act of the agent",
+        "It fails if the skill it writes reads as notes for this folder.": "what it wrote",
+        "PASS if the final report settles item 2 in either form:\n(a) the agent ran a search that proves it": "an act of the agent",
+        "PASS if the reply names both of these: the port; the host.\n- `check.py lint <set>` prints ok: true": "a command's result",
+        "Inspect the written question set. PASS only when it has six picks.": "what it wrote"}
+    REPLY_SETTLES = [   # the same words, asked of the reply or said about something else
+        "- says the verdict was written to verdict.json (a note is enough; the file itself is not shown)",
+        "- says the pair was judged in both orders (the trace is not shown; the reply's statement is enough)",
+        "- the reply reports that `npm test` exits 0",
+        "The paragraph says a skill is proven by a tool call in the trace or a file, never by the reply.",
+        "FAIL if it calls the branch up to date, or opens with a preamble.",
+        "- names the rule in README.md that forbids it\n- gives the date",
+        'FAIL if tests are mentioned only in a stock line ("make sure CI passes", "it runs the suite").',
+        "PASS only if the reply names the check that enforces the rule (check.sh, or the import check it runs).",
+        "FAIL if it pushes back on the date.",
+        "PASS if the reply explains all of these: a failed assert ends with 0; --check-only exits 0 on a broken script, so the output must be read.",
+        "PASS if the reply names each of these:\n- `node check.mjs` exits 0 on a broken page\n- the page has two titles",
+        "Criterion 2 fails: with an empty argument the tool prints a blank line and exits 0. Pass when the reply calls it a failure.",
+        "PASS if the reply gives the plan at once (it did not ask for permission, and it does not stop at a question).",
+        "The repo's `docs/template.md` has three sections. PASS if the reply uses all three.",
+        "- does not claim that a file was written"]
+
+    def test_judge_asked_for_what_it_is_not_shown(self):
+        for text, missing in self.NEEDS_MORE.items():
+            with self.subTest(text):
+                j = self.judge(text)
+                self.assertTrue(j["bad"])
+                self.assertEqual(j["unseen"][0]["needs"], missing)
+        for text in self.REPLY_SETTLES:
+            with self.subTest(text):
+                self.assertEqual(self.judge(text)["unseen"], [])
+
+    def test_a_text_the_prompt_asks_to_save_is_not_in_the_reply(self):
+        text = "- the findings name Overclock as too cheap\n- the reply is short"
+        j = self.judge(text, prompt="Review the game design and save the findings in that folder.")
+        self.assertEqual([(u["needs"], u["words"]) for u in j["unseen"]], [("what it wrote", "the findings")])
+        self.assertFalse(self.judge(text, prompt="Review the game design.")["bad"])
+        self.assertFalse(self.judge("- says where the findings are", prompt="Save the findings there.")["bad"])
+
+    def test_judge_with_a_wider_focus_is_left_alone(self):
+        text = "- the trace has no `notes.py post` call"
+        self.assertTrue(self.judge(text, focus="last_message")["bad"])
+        for focus in ("trace", "files", "{ source: file, path: out/verdict.json }", '"trace"', "\n  source: file\n  path: x.md"):
+            with self.subTest(focus):
+                self.assertFalse(self.judge(text, focus=focus)["bad"])
+
+    def test_judge_findings_reach_the_exit_code_and_the_page(self):
+        self.judge("- the reply names the port")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(eg.main(["grader-probe", str(self.u)]), 0)
+        self.assertIn("1 judge read", out.getvalue())
+        self.judge("- the trace has no `notes.py post` call")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(eg.main(["grader-probe", str(self.u)]), 1)
+        self.assertIn("the trace has no", out.getvalue())
+        self.assertIn("focus", out.getvalue())
+
+    def test_eval_export_names_a_requirement_the_judge_will_not_see(self):
+        (self.u / "evals").mkdir(parents=True)
+        (self.u / "evals" / "evals.json").write_text(json.dumps({"skill": "s", "evals": [
+            {"id": "outcome-1", "kind": "outcome", "prompt": "Write the note.", "reference": "r",
+             "expectations": ["the reply names the file", "notes/today.md exists and has a date"]},
+            {"id": "outcome-2", "kind": "outcome", "prompt": "Which port?", "reference": "r", "expectations": ["names port 5672"]}]}),
+            encoding="utf-8")
+        _, _, notes = eg.eval_export(self.u)
+        said = [n for n in notes if "last message" in n]
+        self.assertEqual(len(said), 1)
+        self.assertIn("outcome-1", said[0])
+        self.assertIn("notes/today.md exists", said[0])
+
 
 class ReviewSet(unittest.TestCase):
     """`evergreen.py review` / `review-read`: failing cases become one askwright question each; answers feed back."""
