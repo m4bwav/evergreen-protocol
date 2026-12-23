@@ -3894,6 +3894,20 @@ class Wrapup(unittest.TestCase):
         self.assertEqual([(s["count"], s["total"]) for s in h["slow"]], [(1, 240)])
         self.assertEqual(h["tokens"]["turns"], 7)
         self.assertIn("C1:", ewu.render(h))
+        self.assertNotIn("agent version", ewu.render(h))  # the fixture names none
+
+    def test_the_header_names_every_version_the_agent_ran_on(self):
+        lines = WRAPUP_FIXTURE.read_text(encoding="utf-8").splitlines()
+        rows = [json.loads(x) for x in lines]
+        for i, r in enumerate(rows):
+            r["version"] = "2.1.281" if i < 5 else "2.1.292"
+        rows[-1]["version"] = None  # not every line has one
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "s.jsonl"
+            f.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+            h = ewu.harvest(f)
+        self.assertEqual(h["versions"], ["2.1.281", "2.1.292"])
+        self.assertIn("agent version 2.1.281, 2.1.292", ewu.render(h).splitlines()[1])
 
     def _calls(self, td, *batches):
         """A session of tool calls: each batch is sent at once, as (tool, input, error text or None) per call."""
