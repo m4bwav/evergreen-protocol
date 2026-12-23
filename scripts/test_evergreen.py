@@ -3201,6 +3201,78 @@ class WorthAssert(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
             eg.main(["worth-assert", str(self.u / "missing")])
         self.assertEqual(cm.exception.code, 2)
+
+    def alone(self, checks, when="2026-12-05T00:00:00Z", folder="alone", prompt="Do the job.", graders=None, case="action-a", error=None):
+        """A run with the skill only (`--ablation none`): {grader: [(passed, explanation) per run]}."""
+        n = max(len(v) for v in checks.values())
+        runs = [{"passed": False, "error": error, "graders": [
+            {"name": k, "passed": v[i][0], "explanation": v[i][1], "scored": True, "withOnly": False} for k, v in checks.items()]} for i in range(n)]
+        d = self.u / "evals" / "results" / folder
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "aggregate-result.json").write_text(json.dumps({"startedAt": when, "suite": {"ablation": "none"}, "cases": [
+            {"name": case, "promptMarkdown": prompt, "graders": graders or [], "arms": {"with": runs}}]}), encoding="utf-8")
+
+    CALLED = "Bash called 0x (expected 1..\u221e)"
+
+    def test_a_check_no_run_passed_is_listed_without_a_second_arm(self):
+        self.alone({"dead": [(False, self.CALLED)] * 3, "flips": [(True, ""), (False, ""), (False, "")]})
+        code, out = self.cli()
+        self.assertEqual(code, 1)
+        self.assertIn("never-passes", out)
+        self.assertIn("action-a / dead: with 0/3", out)
+        self.assertIn("Bash called 0x", out)
+        self.assertIn("suspect the check before the skill", out)
+        self.assertNotIn("flips", out)
+        r = json.loads(self.cli("--json")[1])
+        self.assertEqual(r["totals"]["never-passes"], 1)
+        self.assertEqual([(x["grader"], x["with"], x["without"]) for x in r["rows"]], [("dead", "0/3", None)])
+
+    def test_never_passes_needs_two_graded_runs(self):
+        self.alone({"once": [(False, "pattern not found in last_message")]})
+        self.assertEqual(self.cli()[0], 2)                         # one run proves nothing
+        self.alone({"g": [(False, "skipped: cost ceiling")] * 3})  # the harness writes passed: false for a judge it never called
+        self.assertEqual(self.cli()[0], 2)
+        self.alone({"g": [(False, "x")] * 3}, error="API error")
+        self.assertEqual(self.cli()[0], 2)
+        self.alone({"fires": [(False, "Skill called 0x")] * 3}, case="trigger-1")   # the description's job, not the check's
+        self.assertEqual(self.cli()[0], 2)
+
+    def test_never_passes_goes_by_the_newest_result(self):
+        self.alone({"g": [(False, "x")] * 3}, when="2026-11-01T00:00:00Z")
+        self.write([("action-a", [{"g": True}] * 2, [{"g": False}] * 2)], when="2026-12-01T00:00:00Z")
+        self.assertEqual(self.classes(), {"g": "discriminating"})  # cured since
+        self.alone({"g": [(False, "x")] * 3}, when="2026-12-09T00:00:00Z")
+        self.assertEqual(self.classes(), {"g": "never-passes"})
+        self.write([("action-a", [{"g": False}] * 2, [{"g": False}] * 2)], when="2026-12-10T00:00:00Z")
+        self.assertEqual(self.classes(), {"g": "broken"})
+
+    def test_a_check_that_passed_before_points_at_what_changed(self):
+        self.alone({"g": [(True, ""), (False, "x")]}, when="2026-11-01T00:00:00Z", folder="old")
+        self.alone({"g": [(False, "x")] * 2}, when="2026-12-01T00:00:00Z", folder="new")
+        out = self.cli()[1]
+        self.assertIn("passed on 2026-11-01", out)
+        self.assertNotIn("suspect the check before the skill", out)
+        self.alone({"g": [(True, ""), (False, "x")]}, when="2026-11-01T00:00:00Z", folder="old", prompt="Another prompt.")
+        self.assertIn("suspect the check before the skill", self.cli()[1])   # another prompt is another case
+
+    def test_a_judge_no_run_passed_names_what_it_was_not_shown(self):
+        judge = [{"name": "expectations", "type": "llm", "config": {"criteria": "- the trace has no `notes.py post` call"}}]
+        self.alone({"expectations": [(False, "judge votes: FAIL FAIL FAIL")] * 3}, graders=judge)
+        self.assertIn("not shown the trace: the trace has no `notes.py post` call", self.cli()[1])
+        judge[0]["config"]["focus"] = "trace"
+        self.alone({"expectations": [(False, "judge votes: FAIL FAIL FAIL")] * 3}, graders=judge)
+        self.assertNotIn("not shown", self.cli()[1])
+        judge[0]["config"].pop("focus")
+        self.write([("action-a", [{"expectations": False}] * 2, [{"expectations": False}] * 2)], when="2026-12-09T00:00:00Z")
+        f = self.u / "evals" / "results" / "r1" / "aggregate-result.json"
+        d = json.loads(f.read_text(encoding="utf-8"))
+        d["cases"][0]["graders"] = judge
+        f.write_text(json.dumps(d), encoding="utf-8")
+        out = self.cli()[1]                                        # both arms: broken, with the same reason
+        self.assertIn("broken", out)
+        self.assertIn("not shown the trace", out)
+
+
 class WorthBlind(unittest.TestCase):
     """worth-blind: both-pass tie pairs packed as anonymised A/B files, the skill's name redacted, key kept apart."""
 

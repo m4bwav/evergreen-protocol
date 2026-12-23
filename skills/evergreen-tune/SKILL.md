@@ -42,6 +42,8 @@ Run the case through the `evergreen-tester` agent (or the harness in TESTING.md 
 - `environment`: a path, port, permission, credential or tool is missing where the skill runs.
 - `harness`: the case or the evidence check is wrong; the skill did its job.
 
+A check that no run ever passed is a `harness` suspect first, `environment` second, the skill last: 27 of 34 such checks were cured by rewriting the check or the prompt (TESTING.md §5). `EG worth-assert <unit>` (free) lists them with what the grader said, and says when one did pass before; then look at what changed since.
+
 A failure that does not reproduce in three runs is `flaky`: record the traces in the `T-` entry, leave the case in `failing`, and stop after Step 3.
 
 ## Step 3: write the learning now
