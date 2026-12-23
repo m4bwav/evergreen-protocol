@@ -500,7 +500,8 @@ def run_ab(skill_dir: Path, unit: Path | None, runs: int = 3, case_glob: str | N
     skill_dir, unit = skill_dir.resolve(), (unit.resolve() if unit else None)
     fm, _ = ew.parse_frontmatter((skill_dir / "SKILL.md").read_text(encoding="utf-8", errors="replace"))
     name = fm.get("name") or skill_dir.name
-    homes = [h for h in (skill_dir, unit) if h is not None and (h / "evals" / "evals.json").exists()]
+    homes = [h for h in map(ew.eg.evals_home, [x for x in (skill_dir, unit) if x is not None])
+             if (h / "evals" / "evals.json").exists()]
     if not homes:
         print(f"[worth --ab] {name} has no evals/evals.json; write value cases first (evergreen-test Step 2)")
         return None

@@ -597,7 +597,7 @@ def static_report(skill_md: Path, against: str | None = None, peers: bool = True
 
 def case_kinds(unit: Path) -> dict[str, dict]:
     """Cases of the unit's evals.json by id, each with `_skill`: the skill it is about (eg.case_skill)."""
-    ev = unit / "evals" / "evals.json"
+    ev = eg.evals_home(unit) / "evals" / "evals.json"
     try:
         data = json.loads(ev.read_text(encoding="utf-8"))
         return {c["id"]: {**c, "_skill": eg.case_skill(c, data)} for c in data.get("evals", [])
@@ -1064,8 +1064,8 @@ def assess(target: Path, against: str | None = None, results: list[str] | None =
         own = unit is not None and unit.resolve() == f.parent.resolve()
         if unit is not None or results:
             ab = ab_report(unit or f.parent, results, skill=None if own else st["skill"], case_glob=case_glob)
-        evals_home = unit if unit is not None and (unit / "evals" / "evals.json").exists() else (
-            f.parent if (f.parent / "evals" / "evals.json").exists() else None)
+        evals_home = next((h for h in map(eg.evals_home, [x for x in (unit, f.parent) if x is not None])
+                           if (h / "evals" / "evals.json").exists()), None)
         if evals_home is not None:
             own_home = evals_home.resolve() == f.parent.resolve()
             ev = evidence_report(evals_home, skill=None if own_home else st["skill"])
@@ -1429,7 +1429,9 @@ def cmd_worth(a):
 
 def _evals_home_for(skill_md: Path, target: Path) -> tuple[Path, str | None]:
     unit = unit_for(skill_md, target)
-    home = unit if unit is not None and (unit / "evals" / "evals.json").exists() else skill_md.parent
+    home = eg.evals_home(unit) if unit is not None else skill_md.parent
+    if not (home / "evals" / "evals.json").exists():
+        home = skill_md.parent
     fm, _ = parse_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
     return home, (None if home.resolve() == skill_md.parent.resolve() else (fm.get("name") or skill_md.parent.name))
 

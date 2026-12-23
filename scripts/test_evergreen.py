@@ -1871,6 +1871,97 @@ class Scaffold(unittest.TestCase):
         self.assertIn("PREDICTION MISS: passed 2, predicted 4-4 (off by 2)", out)
         self.assertEqual(eg.load_state(d)[1]["tests"]["predictions"], {"hits": 1, "misses": 1})
 
+    def test_entries_kept_as_list_lines_are_read(self):
+        d = Path(self.tmp.name) / "compact"
+        d.mkdir()
+        (d / "SKILL.md").write_text("---\nname: compact\ndescription: d\n---\n# x\n", encoding="utf-8")
+        eg.main(["init", str(d), "--name", "compact", "--topic", "t", "--tier", "moderate", "--standalone", "--last-checked", "2026-09-01"])
+        log = """# Learnings
+
+## Active
+
+- L-001 `feeds-closed` (2026-11-17): the top feeds answer 404 and plain feeds 429 for scripts; read them in a browser.
+- **L-036** `noise-floor-first` · 2026-12-14 · a gap inside the no-change gap is noise. Rerun the baseline first,
+  with nothing changed, and call the difference the flamingo floor.
+- not an entry, though it names L-036
+
+### L-012 · 2026-12-01 · A headed one
+- Trigger: once
+- L-777 is part of this entry's text
+
+## Promoted
+
+- L-012 · promoted, see above
+- 2026-12-02 L-040 dated in front
+
+```
+- L-900 in a code block
+```
+"""
+        (d / "LEARNINGS.md").write_text(log, encoding="utf-8")
+        self.assertEqual([eg.ENTRY_ID_RE.match(h).group(1) for _, h, _ in eg.list_entries(log)], ["L-001", "L-036", "L-012", "L-040"])
+        _, st = eg.load_state(d)
+        self.assertEqual(eg.next_entry_id(d, st, "L"), "L-041")
+        docs = eg.search_corpus([("compact", d, st)], ["learnings"])
+        self.assertEqual(sorted(x["id"] for x in docs), ["L-001", "L-012", "L-036", "L-040"])   # the pointer to L-012 is not a second entry
+        self.assertEqual(eg.bm25(docs, "flamingo floor")[0][1]["id"], "L-036")   # a continuation line belongs to its item
+        self.assertEqual(eg.entry_title("L-001 `feeds-closed` (2026-11-17): the top feeds"), "`feeds-closed` (2026-11-17): the top feeds")
+        (d / "TESTS.md").write_text("# Tests\n\n## Runs\n\n### T-20261103-1 · a\n- led to: none\n\n### T-20261103-2b · b\n- found: L-036, L-555\n\n"
+                                    "### T-20261103-3 · c\n- led to: none\n", encoding="utf-8")
+        said = eg.check_links(d, st)
+        self.assertFalse([n for n in said if "L-036" in n or "L-001" in n], said)
+        (d / "note.template.md").write_text("Related: see also [the log](../log/).\n", encoding="utf-8")
+        (d / "note.md").write_text("Related: see also [the log](../nowhere/).\n", encoding="utf-8")
+        self.assertEqual(eg.related_problems(d, eg.unit_markdown(d)), ["note.md:1: Related target does not exist: ../nowhere/"])
+        self.assertTrue([n for n in said if "never defined: L-555" in n], said)
+        self.assertEqual([n for n in eg.lint(d, st) if "led to" in n], ["T-20261103-2b: no 'led to:' line (L-, C-, R- ids or none)"])
+
+    def test_the_next_number_follows_the_highest_one(self):
+        d = Path(self.tmp.name) / "gaps"
+        d.mkdir()
+        (d / "SKILL.md").write_text("---\nname: gaps\ndescription: d\n---\n# x\n", encoding="utf-8")
+        eg.main(["init", str(d), "--name", "gaps", "--topic", "t", "--tier", "moderate", "--standalone", "--last-checked", "2026-09-01"])
+        (d / "RESEARCH.md").write_text("# R\n\n### R-20261222-1 · 2026-12-22 · a\n\n### R-20261222-3 · 2026-12-22 · c\n", encoding="utf-8")
+        _, st = eg.load_state(d)
+        self.assertEqual(eg.next_entry_id(d, st, "R", date(2026, 12, 22)), "R-20261222-4")   # counting heads gave the taken -3
+        self.assertEqual(eg.next_entry_id(d, st, "R", date(2026, 12, 23)), "R-20261223-1")
+
+    def test_a_kind_no_tool_reads_is_named(self):
+        p = Path(self.tmp.name) / "evals.json"
+        odd = [{"id": f"m{i}", "kind": "behaviour", "prompt": "p"} for i in range(7)] + [{"id": "n1", "prompt": "p"}]
+        known = [{"id": "a", "kind": "action", "prompt": "p"}, {"id": "t", "kind": "trigger", "prompt": "p"},
+                 {"id": "o", "kind": "outcome", "prompt": "p"}, {"id": "d", "kind": "decoy", "prompt": "p"}]
+        p.write_text(json.dumps({"evals": known + odd}), encoding="utf-8")
+        said = [x for x in eg.evals_problems(p) if "no tool reads" in x]
+        self.assertEqual(len(said), 2, said)
+        self.assertIn('"behaviour"', said[0])
+        self.assertIn("m0, m1, m2, m3, m4 and 2 more", said[0])
+        self.assertIn('"none"', said[1])
+        p.write_text(json.dumps({"evals": known}), encoding="utf-8")
+        self.assertEqual(eg.evals_problems(p), [])   # kind "decoy" counts as a decoy, with or without the flag
+
+    def test_a_case_list_under_tests_is_found(self):
+        import shutil
+        import evergreen_worth as ew
+        d = Path(self.tmp.name) / "listed"
+        d.mkdir()
+        (d / "SKILL.md").write_text("---\nname: listed\ndescription: d\n---\n# x\n", encoding="utf-8")
+        eg.main(["init", str(d), "--name", "listed", "--topic", "t", "--tier", "moderate", "--standalone", "--last-checked", "2026-09-01"])
+        shutil.rmtree(d / "evals", ignore_errors=True)
+        cases = {"skill": "listed", "evals": [
+            {"id": "a1", "kind": "action", "prompt": "do it", "holdout": True}, {"id": "t1", "kind": "trigger", "prompt": "please list"},
+            {"id": "d1", "kind": "trigger", "decoy": True, "prompt": "something else"}]}
+        (d / "tests" / "evals").mkdir(parents=True)
+        (d / "tests" / "evals" / "evals.json").write_text(json.dumps(cases), encoding="utf-8")
+        (d / "evals" / "a1").mkdir(parents=True)   # generated case folders, no list beside them
+        self.assertEqual(eg.evals_home(d), d / "tests")
+        self.assertFalse([n for n in eg.lint(*eg.load_state(d)) if "evals.json" in n])
+        self.assertEqual(eg.holdout_ids(d), {"a1"})
+        self.assertEqual(eg.trigger_cases(d), (["please list"], ["something else"]))
+        self.assertEqual(sorted(ew.case_kinds(d)), ["a1", "d1", "t1"])
+        (d / "evals" / "evals.json").write_text(json.dumps({"evals": []}), encoding="utf-8")
+        self.assertEqual(eg.evals_home(d), d)   # the usual place wins
+
     def test_holdout_is_asked_for_once_a_suite_can_spare_one(self):
         p = Path(self.tmp.name) / "evals.json"
         base = [{"id": "decoy-1", "kind": "trigger", "decoy": True, "prompt": "p"}]
@@ -4599,6 +4690,7 @@ class LogFragments(unittest.TestCase):
         self.assertNotIn("C-20261205-1", hits)  # a change is not a learning
         st["consolidate_every"] = 1
         self.assertEqual(eg.consolidation_due(d, st), (2, 1))  # both pending lessons count as active
+        import shutil
         import evergreen_worth as ew
         self.assertEqual(ew.near_duplicates(d / "LEARNINGS.md", "zebra crossings need a lookout")[0], "MERGE L-20261205-1")
         self.assertEqual(es._next_id({"L-20261205-1", "L-052"}, "L-20261205-1"), "L-20261205-2")  # the merge keeps it dated
