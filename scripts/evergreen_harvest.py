@@ -103,15 +103,27 @@ def problems(data) -> list[str]:
     return out
 
 
+def usable(d: Path):
+    """The unit's harvest list, or None. A list that cannot be read or has a fault is named on stderr: a unit that is
+    left out in silence looks as if it had no targets."""
+    try:
+        data = load(d)
+    except Exception as e:
+        print(f"[evergreen] {d / FILE}: {e}", file=sys.stderr)
+        return None
+    bad = problems(data) if data else []
+    if bad:
+        print(f"[evergreen] {d / FILE} left out: {'; '.join(bad[:3])}", file=sys.stderr)
+        return None
+    return data
+
+
 def merged(units: list[Path]) -> list[dict]:
     """One row per target across units: highest weight wins, keep notes and unit names are collected."""
     rows: dict[str, dict] = {}
     for d in sorted(units, key=lambda p: str(p).lower()):
-        try:
-            data = load(d)
-        except Exception as e:
-            print(f"[evergreen] {d / FILE}: {e}", file=sys.stderr); continue
-        if not data or problems(data):
+        data = usable(d)
+        if not data:
             continue
         try:
             name = eg.load_state(d)[1].get("name") or d.name
@@ -221,11 +233,8 @@ def cmd_top(a, fetch=fetch_top) -> int:
     roots = [Path(r) for r in (getattr(a, "roots", None) or [])] or eg.default_roots()
     found: dict[str, dict] = {}
     for d in eg.discover(roots):
-        try:
-            data = load(d)
-        except Exception:
-            continue
-        if not data or problems(data):
+        data = usable(d)
+        if not data:
             continue
         try:
             name = eg.load_state(d)[1].get("name") or d.name

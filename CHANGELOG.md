@@ -1,5 +1,31 @@
 # Changelog: evergreen
 
+## 1.23.0 (2026-12-22)
+
+### C-20261222-11 · 2026-12-22 · tests-archive moves old test runs out of a long log
+because: lint says "over 150 lines; archive older runs", and each agent did that by hand. Over 160 units, four logs held 215 runs and stood at 153 to 699 lines.
+files: scripts/evergreen.py (tests-archive, the lint note), scripts/test_evergreen.py, protocol/TESTING.md
+`evergreen.py tests-archive <unit>` moves the oldest runs of TESTS.md to TESTS-ARCHIVE.md, unchanged, until 120 lines are left (`--keep`). It adds one line that points there. The newest run always stays, and `--dry-run` only says what would move. A heading in a comment or a code block is not a run, and a run keeps its sub-headings.
+verified: new tests with both line endings; on copies of those four logs, 153 runs moved and every run is whole and in one place.
+
+### C-20261222-12 · 2026-12-22 · The maintenance templates carry the rule for late checks
+because: C-20261222-8 changed the interval rule, and both maintenance templates still spelled out the old one. Every new unit started with a stale copy.
+files: templates/MAINTENANCE.md.template, templates/MAINTENANCE-POINTER.md.template, scripts/test_evergreen.py
+A test now holds the numbers in both templates against the rule in the code.
+verified: the test fails with the old templates.
+
+### C-20261222-13 · 2026-12-22 · A faulty harvest list is named
+because: `harvest targets` and `harvest top` skipped a unit whose harvest.json had a fault without a word, so it looked as if the unit had no targets.
+files: scripts/evergreen_harvest.py (usable), scripts/test_evergreen.py
+The unit is still left out, and a line on stderr names the file and the fault.
+verified: new test with a faulty and an unreadable list.
+
+### C-20261222-10 · 2026-12-22 · Lint reads search tracks in every usual shape
+because: a search plan written as a list ("- Subject:"), with the queries on the same line, or under headings was reported as missing all four tracks. Of 152 units with a plan 13 were flagged, nine of them although they name every track.
+files: scripts/evergreen.py (lint), scripts/test_evergreen.py
+A track is a line, a list item or a heading that starts with its name. Words in a sentence still do not count.
+verified: the new test fails with the old pattern; on the same 152 units five are left, each with a track that is really missing.
+
 ## 1.22.1 (2026-12-22)
 
 ### C-20261222-9 · 2026-12-22 · Help texts for drift and bump
