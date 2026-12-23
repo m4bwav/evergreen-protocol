@@ -24,6 +24,8 @@ Fields:
 - Scope: `global`, `env:<name>`, `repo:<slug>`, or `skill` (this unit). Learnings with scope `global` or `env:` usually belong in the profile, not here; see routing in PROTOCOL.md §5.
 - Status: `active`, `promoted` (folded into the main file; add `promoted: C-...`), `retired` (moved to the archive with a reason). Counters: `helpful` increments when following the rule visibly prevented the trigger; `harmful` increments when following it caused a problem or cost. `last_confirmed` is the last date either happened.
 
+A log may keep an entry as one list line instead, ``- L-012 `code` · 2026-08-23 · text`` with indented continuation lines. The search, the next free number and the check for undefined IDs read both shapes; lint looks for the fields only under a heading.
+
 Missing Trigger or Hypothesis makes the entry inadmissible. Write them even when they feel obvious; the reader is a future model without your context.
 
 ## Write-time gate (AUDN)

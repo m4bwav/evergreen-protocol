@@ -882,8 +882,8 @@ def fragment_name(unit: str, title: str, when: datetime | None = None, token: st
 
 
 def next_entry_id(d: Path, st: dict, prefix: str = "T", when: date | None = None) -> str:
-    """Next dated id for a log entry: <prefix>-<YYYYMMDD>-<n>, n = 1 + heads already carrying today's date.
-    With fragments, an id is one past the highest number in the log and its pending fragments.
+    """Next dated id for a log entry: <prefix>-<YYYYMMDD>-<n>, one past the highest number of that day in the log
+    (and, with fragments, in the pending ones). Entries kept as list lines count (list_entries).
     A learning is `L-nnn`, one past the highest in LEARNINGS.md and its archive. With fragments it is dated like the
     others (`L-YYYYMMDD-n`), so two branches take the same id only when both add a lesson on the same day."""
     fname = FRAGMENT_LOGS.get(prefix, "tests")
@@ -896,14 +896,11 @@ def next_entry_id(d: Path, st: dict, prefix: str = "T", when: date | None = None
     if prefix == "L":  # an archived lesson keeps its id
         arch = p.with_name(p.stem + "-ARCHIVE.md")
         txt = strip_comments(txt + "\n" + (arch.read_text(encoding="utf-8", errors="replace") if arch.exists() else ""))
-        if not frag:
-            nums = [int(x) for x in re.findall(r"^#{2,6}\s*L-(\d{3,7})\b", txt, flags=re.M)]
-            return f"L-{max(nums, default=0) + 1:03d}"
-    if frag:
-        nums = [int(x) for x in re.findall(rf"^#{{2,6}}\s*{prefix}-{day}-(\d+)\b", txt, flags=re.M)]
-        return f"{prefix}-{day}-{max(nums, default=0) + 1}"
-    n = len(re.findall(rf"^#{{2,6}}\s*{prefix}-{day}-\d+\b", txt, flags=re.M))
-    return f"{prefix}-{day}-{n + 1}"
+    ids = entry_ids(txt)
+    if prefix == "L" and not frag:
+        return f"L-{max((int(i[2:]) for i in ids if re.fullmatch(r'L-[0-9]{3,7}', i)), default=0) + 1:03d}"
+    taken = [int(i.rsplit("-", 1)[1]) for i in ids if i.startswith(f"{prefix}-{day}-")]
+    return f"{prefix}-{day}-{max(taken, default=0) + 1}"
 
 
 def research_verdict(st: dict, cls: str, now: datetime | None = None) -> str:
@@ -942,6 +939,17 @@ def unread_keys(ev, kind: str = "") -> list[str]:
     return found + [k for part in ("steps", "or", "and", "all", "any") for k in unread_keys(ev.get(part), kind)]
 
 
+CASE_KINDS = ("trigger", "action", "outcome", "decoy")   # what the trigger tests, the A/B and the worth report read
+
+
+def evals_home(d: Path) -> Path:
+    """The folder whose evals/evals.json lists a unit's cases: the unit, else its tests/ folder (a repository whose
+    evals/ holds case folders generated from that list keeps the list there)."""
+    if not (d / "evals" / "evals.json").exists() and (d / "tests" / "evals" / "evals.json").exists():
+        return d / "tests"
+    return d
+
+
 def evals_problems(p: Path) -> list[str]:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -954,8 +962,15 @@ def evals_problems(p: Path) -> list[str]:
     out = []
     if not any(c.get("kind") == "action" for c in cases):
         out.append('evals/evals.json: no case with "kind": "action" (nothing proves the skill acted; PROTOCOL §11)')
-    if not any(c.get("decoy") is True for c in cases):
+    if not any(c.get("decoy") is True or c.get("kind") == "decoy" for c in cases):
         out.append('evals/evals.json: no decoy case ("decoy": true; nothing checks it stays quiet)')
+    odd: dict[str, list[str]] = {}
+    for i, c in enumerate(cases):
+        if c.get("kind") not in CASE_KINDS:
+            odd.setdefault(str(c.get("kind") or "none"), []).append(str(c.get("id") or f"#{i + 1}"))
+    for kind, ids in odd.items():   # 34 cases in three suites said "behaviour": no test and no A/B had ever read them (2026-12-22)
+        out.append(f'evals/evals.json: no tool reads a case of kind "{kind}", so it is never run or counted; use trigger, '
+                   f"action or outcome ({', '.join(ids[:5])}{f' and {len(ids) - 5} more' if len(ids) > 5 else ''})")
     todo = [str(c.get("id") or f"#{i + 1}") for i, c in enumerate(cases) if "TODO" in str(c.get("prompt", ""))]
     if todo:
         out.append(f"evals/evals.json: TODO prompts still in {', '.join(todo)}")
@@ -1355,7 +1370,7 @@ def check_links(d: Path, st: dict) -> list[str]:
         heads = DEF_RE.findall(txt)
         for rid in sorted({h for h in heads if heads.count(h) > 1}):  # the union merge driver keeps both sides (.gitattributes)
             problems.append(f"{names[k]}: {rid} is defined {heads.count(rid)} times (a union merge kept both copies; renumber or remove one)")
-        defined |= set(heads)
+        defined |= set(entry_ids(txt))
         referenced |= set(ID_RE.findall(txt))
         # L-021: an entry inserted before the first `### C-` lands inside the header's `Entry shape:` template line
         for line in txt.splitlines():
@@ -1377,7 +1392,7 @@ def check_links(d: Path, st: dict) -> list[str]:
     arch_txt = ""
     for arch in d.glob("*-ARCHIVE.md"):
         arch_txt += arch.read_text(encoding="utf-8", errors="replace")
-    defined |= set(DEF_RE.findall(arch_txt))
+    defined |= set(entry_ids(arch_txt))
     elsewhere = ids_elsewhere(d, referenced - defined)
     for rid in sorted(referenced - defined):
         owner = elsewhere.get(rid)
@@ -1544,7 +1559,7 @@ def lint(d: Path, st: dict) -> list[str]:
                              + ", ".join(missing) + " track" + ("s" if len(missing) > 1 else "")
                              + " (PROTOCOL §4; see templates/RESEARCH.md.template)")
     if tests_apply(st):
-        ev = d / "evals" / "evals.json"
+        ev = evals_home(d) / "evals" / "evals.json"
         notes += evals_problems(ev) if ev.exists() else ["no evals/evals.json (PROTOCOL §11; run evergreen.py test-init)"]
         env = str((st.get("tests") or {}).get("env") or "")
         if looks_like_hostname(env):
@@ -1554,8 +1569,8 @@ def lint(d: Path, st: dict) -> list[str]:
     if tp and tp.exists():
         txt = strip_comments(tp.read_text(encoding="utf-8", errors="replace"))
         runs = txt + "\n" + strip_comments(fragments_text(d, st, "tests"))
-        heads = re.findall(r"^###\s+(T-\d{8}-\d+)\b", runs, flags=re.M)
-        for head, body in zip(heads, re.split(r"^###\s+T-\d{8}-\d+", runs, flags=re.M)[1:]):
+        parts = re.split(r"^###\s+(T-\d{8}-\w+)", runs, flags=re.M)[1:]   # T-20261103-2b too: name and text stay together
+        for head, body in zip(parts[::2], parts[1::2]):
             if not re.search(r"^\s*(?:-\s*)?led to:", body, flags=re.M | re.I):
                 notes.append(f"{head}: no 'led to:' line (L-, C-, R- ids or none)")
         if len(txt.splitlines()) > BUDGETS["tests"]:
@@ -1679,6 +1694,8 @@ def related_problems(d: Path, paths: list[Path]) -> list[str]:
     """Unknown labels, missing targets and wikilinks on `Related:` lines, outside code fences, inline code and comments."""
     out = []
     for p in paths:
+        if ".template." in p.name:
+            continue  # its links are for the place it is copied to
         try:
             txt = p.read_text(encoding="utf-8", errors="replace")
         except Exception:
@@ -1724,6 +1741,7 @@ SEARCH_STOP = frozenset("a an and are as at be but by can do does for from had h
 CODE_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[._:/\\-][a-z0-9]+)+")
 WORD_TOKEN_RE = re.compile(r"[a-z0-9]+")
 ENTRY_ID_RE = re.compile(r"^(R-\d{8}-\d+|C-\d{8}-\d+|T-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,})\b")
+LIST_ENTRY_RE = re.compile(r"^[-*]\s+(?:\*\*)?(?:\d{4}-\d{2}-\d{2}\s+(?:·\s*)?)?" + ENTRY_ID_RE.pattern[1:])
 
 
 def stem(w: str, min_stem: int = 3) -> str:
@@ -1778,6 +1796,39 @@ def split_entries(text: str) -> list[tuple[int, str, str]]:
     return [(n, h, "\n".join(b)) for n, h, b in out]
 
 
+def list_entries(text: str) -> list[tuple[int, str, str]]:
+    """(line number, heading, body) for each entry kept as one list line, `- L-004 `code` · date · text`: the compact
+    shape of 17 of 160 units on 2026-12-22, whose 450 entries no search found and whose numbers were given out twice.
+    A list line under an entry's heading is that entry's text. Indented lines below an item belong to it."""
+    lines = COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text).splitlines()
+    out, cur, headed, fence = [], None, False, False
+    for i, ln in enumerate(lines, 1):
+        if re.match(r"^\s*(```|~~~)", ln):
+            fence, cur = not fence, None
+            continue
+        h = None if fence else re.match(r"^(#{1,6})\s", ln)
+        if h:
+            cur, headed = None, bool(DEF_RE.match(ln)) or (headed and len(h.group(1)) > 3)
+            continue
+        m = None if fence or headed else LIST_ENTRY_RE.match(ln)
+        if m:
+            s = ln[m.start(1):].replace("**", "")
+            stop = re.search(r"[.:;]\s", s[40:160])
+            k = 41 + stop.start() if stop else 160
+            cur = [i, s[:k].strip(), [s[k:]]]
+            out.append(cur)
+        elif cur and ln.strip() and not ln.startswith((" ", "\t")):
+            cur = None
+        elif cur:
+            cur[2].append(ln)
+    return [(n, h, "\n".join(b)) for n, h, b in out]
+
+
+def entry_ids(text: str) -> list[str]:
+    """Ids of the entries a log defines, headed or kept as list lines."""
+    return DEF_RE.findall(text) + [ENTRY_ID_RE.match(h).group(1) for _, h, _ in list_entries(text)]
+
+
 def search_units(unit: str | None = None) -> list[tuple[str, Path, dict]]:
     """Registered units (EVERGREEN_HOME/registry.json); `unit` narrows to one name or points at a unit folder.
     With nothing registered: the unit around the current directory, else the plugin itself."""
@@ -1813,7 +1864,9 @@ def search_corpus(units: list[tuple[str, Path, dict]], kinds: list[str]) -> list
             key, default = SEARCH_KINDS[kind]
             main = d / ((st.get("files") or {}).get(key) or default)
             extra = fragment_paths(d, st, key)  # the log's pending fragments
-            for p in [main, main.with_name(main.stem + "-ARCHIVE.md")] + extra:
+            logs = [main, main.with_name(main.stem + "-ARCHIVE.md")]
+            headed = {i for p in logs if p.exists() for i in DEF_RE.findall(p.read_text(encoding="utf-8", errors="replace"))}
+            for p in logs + extra:
                 if not p.exists():
                     continue
                 try:
@@ -1821,6 +1874,8 @@ def search_corpus(units: list[tuple[str, Path, dict]], kinds: list[str]) -> list
                 except Exception:
                     continue
                 entries = split_entries(text)
+                # a list line whose id also has a heading is a pointer to that entry
+                entries += [e for e in list_entries(text) if ENTRY_ID_RE.match(e[1]).group(1) not in headed]
                 if not entries and p in extra and text.strip():  # a fragment in another shape (a bullet): one entry
                     first = text.strip().splitlines()[0]
                     entries = [(1, first.lstrip("-* ").strip(), text)]
@@ -1860,7 +1915,8 @@ def bm25(docs: list[dict], query: str, k1: float = 1.2, b: float = 0.75, head_we
 
 def entry_title(heading: str) -> str:
     """The heading without its leading `ID · date ·` (the ID has its own column)."""
-    return re.sub(r"^\S+\s*·\s*\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?\s*·\s*", "", heading).strip()
+    t = re.sub(r"^\S+\s*·\s*\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?\s*·\s*", "", heading).strip()
+    return re.sub(ENTRY_ID_RE.pattern + r"\s*[·:.]?\s*", "", t).strip() or t
 
 
 # ---------- eval-export: evals.json -> `claude plugin eval` case folders (TESTING.md section 6) ----------
@@ -2737,7 +2793,7 @@ def cmd_test_init(a):
 def holdout_ids(d: Path) -> set[str]:
     """Ids of the cases marked "holdout": true in the unit's evals/evals.json (empty when there is none)."""
     try:
-        data = json.loads((d / "evals" / "evals.json").read_text(encoding="utf-8"))
+        data = json.loads((evals_home(d) / "evals" / "evals.json").read_text(encoding="utf-8"))
     except Exception:
         return set()
     cases = data.get("evals") if isinstance(data, dict) else data
@@ -3280,7 +3336,7 @@ def trigger_score(prompt: str, desc_words: set[str]) -> float:
 
 def trigger_cases(d: Path) -> tuple[list[str], list[str]]:
     """(trigger prompts, decoy prompts) from evals/evals.json; a decoy is kind "decoy" or a truthy "decoy" field."""
-    f = d / "evals" / "evals.json"
+    f = evals_home(d) / "evals" / "evals.json"
     if not f.exists():
         return [], []
     try:
@@ -3510,7 +3566,7 @@ def probe_run(prompt: str, target: str, timeout: float = 60.0, cwd: str | None =
 
 def probe_cases(d: Path, case_ids: list[str] | None = None) -> list[dict]:
     """Trigger and decoy cases of a unit's evals.json with the skill each is about (a decoy: the suite's skill)."""
-    f = d / "evals" / "evals.json"
+    f = evals_home(d) / "evals" / "evals.json"
     try:
         data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     except Exception:

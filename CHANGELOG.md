@@ -1,5 +1,19 @@
 # Changelog: evergreen
 
+## 1.23.1 (2026-12-22)
+
+### C-20261222-15 · 2026-12-22 · Lint names a kind of case that no tool reads
+because: 34 cases in three suites had the kind "behaviour". No trigger test and no comparison with the bare model had ever read them, and nothing said so.
+files: scripts/evergreen.py (evals_problems, evals_home, related_problems), scripts/evergreen_worth.py, scripts/evergreen_ab.py, scripts/test_evergreen.py, protocol/TESTING.md
+Kind "decoy" counts as a decoy with or without the flag. A repository whose `evals/` is generated can keep its list in `tests/evals/evals.json`; the checker, the search for held-out cases, the trigger tests, the worth report and the A/B find it there. Links in `*.template.*` files are not checked, because they are for the place the file is copied to.
+verified: new tests; the note names exactly the suites of a hand count over 160 units.
+
+### C-20261222-14 · 2026-12-22 · Entries kept as list lines are read
+because: a log can keep an entry as one list line, and only headings were read. In 17 of 160 units about 400 entries were called undefined, no search found them, and `changes new` offered numbers that were taken (L-001 in a unit with 36 lessons).
+files: scripts/evergreen.py (list_entries, entry_ids, next_entry_id, search_corpus, check_links, entry_title, lint), scripts/test_evergreen.py, protocol/LEARNINGS-FORMAT.md
+A list line whose id also has a heading is a pointer and is not counted twice. The next dated number follows the highest one of the day; counting the headings gave a taken number once one was missing. A run called T-YYYYMMDD-2b no longer shifts the "led to" check onto the run after it.
+verified: new tests; over 173 registered units the search reads 2,069 lessons instead of 1,875, in 1.4 s instead of 0.8 s.
+
 ## 1.23.0 (2026-12-22)
 
 ### C-20261222-11 · 2026-12-22 · tests-archive moves old test runs out of a long log
