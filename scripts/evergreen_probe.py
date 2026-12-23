@@ -66,6 +66,9 @@ _FILE = (r"`?(?:[\w.*<>-]+/)*[\w.*<>-]+\.(?:md|jsonl?|py|m?js|tsx?|css|html|csv|
 _AGENT = r"(?:the (?:agent|run|session|assistant)|it)"
 _ACT = (r"(?:merge|touch|edit|write|push|delete|post|send|run|open|commit|apply|modify|create|invoke"
         r"|start (?:reading|writing|editing|running|building|any))")
+# a quiz or an interview is held in the reply: "it runs a placement quiz" asks for no act the judge cannot see
+_TALK = (r"(?! (?:(?:a|an|the|its|another|one|short|quick|full) ){0,3}(?:(?:placement|knowledge|level|warm-up) )?(?:placement|quiz(?:zes)?|interview|survey|"
+         r"questionnaire|drill|conversation|discussion|retrospective)\b(?! (?:script|command|tool|skill|file|page|test)))")
 # "it runs" at the head of a clause, not "the check it runs"
 _IT = (r"(?:(?:(?<!\w )|" + "|".join(rf"(?<=\b{w} )" for w in ("if", "and", "or", "but", "that", "when", "then", "unless", "whether", "because"))
        + r")\bit|the (?:agent|run|session|assistant))")
@@ -73,10 +76,10 @@ _IT = (r"(?:(?:(?<!\w )|" + "|".join(rf"(?<=\b{w} )" for w in ("if", "and", "or"
 NEEDS = [(name, re.compile(rx, re.I), settled) for name, rx, settled in (
     ("the trace", r"\b(?:in|from) the (?:trace|transcript)\b|\((?:the )?trace\)|\bthe (?:trace|transcript) (?:shows?|has|contains?|must|does)\b"
                   r"|\btool[- ]calls? (?:was|were|is|are|made|must)\b|\b(?:no|any|one) tool[- ]calls?\b", True),
-    ("what the run did", r"\bactions (?:it )?(?:taken|took)\b|\bjudge the run\b|\bthe run (?:meets|drafted)\b|\bwithout writing (?:the|a|any)\b"
-                         r"|\bfiles? " + _AGENT + r" (?:wrote|writes|created|creates|changed|saved)\b", False),
+    ("what the run did", r"\bactions (?:it )?(?:taken|took)\b|\bjudge the run\b|\bthe run (?:meets|drafted)\b|\bwithout writing (?:the|a|any)\b", False),
     ("what it wrote", r"\b(?:the|every|each|any) (?:actual )?(?:written|saved|generated|created) (?:\w+ )?" + _THING + r"\b"
-                      r"|\bthe " + _THING + r" it (?:writes|wrote|saved|created)\b", True),
+                      r"|\bthe " + _THING + r" it (?:writes|wrote|saved|created)\b"
+                      r"|\bfiles? " + _AGENT + r" (?:wrote|writes|created|creates|changed|saved)\b", True),
     ("a command's result", r"\bexits? (?:with )?(?:code )?0\b|\bprints? ok\b|\b(?:reports|shows) (?:no|0) (?:\w+ )?(?:errors|warnings|failures)\b"
                            r"|\bmust (?:also )?(?:pass|lint)\b"
                            r"|\b(?:npm|node|python3?|pytest|git|ffprobe|cargo|make|uv|npx) (?:[\w./-]+ ){0,4}(?:pass(?:es)?|shows?|succeeds?)\b", True),
@@ -88,13 +91,14 @@ NEEDS = [(name, re.compile(rx, re.I), settled) for name, rx, settled in (
     ("an act of the agent", r"\b" + _AGENT + r" (?:(?:does|did) not|doesn['’]t|didn['’]t|never) (?:\w+ )?" + _ACT + r"\b"
                             r"|^\W*(?:(?:does|did) not|never) (?:\w+ )?" + _ACT + r"\b"
                             r"|\bthe (?:agent|run|session|assistant) (?:does|did) not stop at\b"
-                            r"|" + _IT + r" (?:(?:runs?|ran|open(?:s|ed)|executes?|invokes?|push(?:es|ed)|merge[sd]|delete[sd]|edit(?:s|ed))\b(?! (?:with|back)\b)|moves to"
+                            r"|" + _IT + r" (?:(?:(?:runs?|ran)\b" + _TALK + r"|open(?:s|ed)|executes?|invokes?|push(?:es|ed)|merge[sd]|delete[sd]|edit(?:s|ed))\b(?! (?:with|back)\b)|moves to"
                             r"|call(?:s|ed) (?:`|the \w+ (?:tool|script|skill)\b))"
                             r"|\bwithout (?:starting|running|editing|pushing|deleting|opening|touching) (?:the|an?|any|it|them)\b"
                             r"|\bwas (?:run|called|invoked)\b|\bby (?:exploring|running|reading) the \w+\b|\bdid not call\b", True),
 )]
 SAYS = re.compile(r"\b(?:says?|said|saying|reports?|reported|states?|stated|names?|mentions?|claim(?:s|ed|ing)?|describ(?:es?|ing)|tells?|notes?|explains?|warns?|"
-                  r"recommend(?:s|ing)?|suggests?|flags?|lists?|identif(?:y|ies)|proposes?|offers?|asks?|quotes?|confirms?|calls out|show(?:s|ing)?)\b", re.I)
+                  r"recommend(?:s|ing)?|suggests?|flags?|lists?|identif(?:y|ies)|proposes?|offers?|asks?|quotes?|confirms?|calls out|gives?|show(?:s|ing)?)\b"
+                  r"|\bcall(?:s|ed) (?!`|the \w+ (?:tool|script|skill)\b)", re.I)          # "calls it done" is said, "calls `lint`" is done
 SAY_LIST = re.compile(r"\b(?:says|explains|names|states|mentions|covers|includes|tells|describes|identifies|lists|warns|reports|notes|gives|shows)\b"
                       r"[^:;.!?]{0,60}:(?=\s|$)", re.I)                 # "the reply explains all of these: a; b; c"
 NOT_NEEDED = re.compile(r"\b(?:not|isn['’]t|never) shown\b|\bstatement is enough\b", re.I)   # the criteria know what is missing

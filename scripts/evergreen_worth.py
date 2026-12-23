@@ -1735,9 +1735,10 @@ SUSPECT_CHECK = ("no run ever passed these, so suspect the check before the skil
 
 def _graded(runs: list) -> list[dict]:
     """The grader rows that count: of runs that ended properly, without a judge the cost ceiling skipped (it is written
-    down as failed though nobody asked it) and without graders kept out of the comparison."""
+    down as failed though nobody asked it, with the harness's own words "skipped: cost ceiling") and without graders kept
+    out of the comparison."""
     return [g for r in runs or [] if not r.get("error") for g in r.get("graders") or []
-            if g.get("scored") is not False and not g.get("withOnly") and not str(g.get("explanation") or "").startswith("skipped")]
+            if g.get("scored") is not False and not g.get("withOnly") and not str(g.get("explanation") or "").startswith("skipped: cost ceiling")]
 
 
 def _counts(runs: list) -> dict[str, list[int]]:
@@ -1771,7 +1772,8 @@ def assertion_classes(unit: Path, results: list[str] | None = None, case_glob: s
 
     discriminating: passes every with run, fails every without run. non-discriminating: passes every run in both
     arms. broken: fails every run in both arms. Decoy cases are left out. harmful: fails every with run, passes every without run. flaky:
-    anything else (it flips inside an arm); `lean` says which arm passes it more often.
+    anything else (it flips inside an arm); `lean` says which arm passes it more often. A check that failed in both arms and
+    has passed in a newer run with the skill alone is flaky too, with that run's day in `since`: no arm to compare it with.
     never-passes: fails every run (two or more) of a newer or only result that has no second arm; trigger cases are left out
     there, since a skill that never fires is the description's fault. broken and never-passes carry `why`, what the grader
     said, and `passed_before`, the last result in which the same check on the same prompt passed a run."""
@@ -1840,8 +1842,11 @@ def assertion_classes(unit: Path, results: list[str] | None = None, case_glob: s
                 cls = "flaky"
             rw, ro = pw / nw, po / no
             lean = "with" if rw > ro else "without" if ro > rw else "even"
-            rows.append({"case": cid, "grader": name, "class": cls, "with": f"{pw}/{nw}", "without": f"{po}/{no}", "lean": lean,
-                         **(reason(cid, name, stamp, c) if cls == "broken" else {})})
+            newer = alone.get(cid)
+            more = reason(cid, name, stamp, c) if cls == "broken" else {}
+            if more and newer and newer[0] > stamp and _counts(newer[1]["arms"]["with"]).get(name, (0, 0))[0]:
+                cls, lean, more = "flaky", "with", {"since": newer[0]}
+            rows.append({"case": cid, "grader": name, "class": cls, "with": f"{pw}/{nw}", "without": f"{po}/{no}", "lean": lean, **more})
     rows = sorted([*rows, *dead.values()], key=lambda r: r["case"])
     totals = {k: sum(1 for r in rows if r["class"] == k) for k in ASSERT_CLASSES}
     return {"unit": str(unit), "files": len(files), "cases": len(set(latest) | {r["case"] for r in rows}), "rows": rows, "totals": totals,
@@ -1870,6 +1875,8 @@ def cmd_worth_assert(a):
             if row["class"] == "discriminating" and not a.verbose:
                 continue
             extra = f" (leans {row['lean']})" if row["class"] == "flaky" else ""
+            if row.get("since"):
+                extra += f"; passed on {row['since'][:10]} with the skill alone, so run both arms again"
             if row.get("passed_before"):
                 extra += f"; passed on {row['passed_before'][:10]} with the same wording, so look at what changed since"
             extra += f"; {row['why']}" if row.get("why") else ""

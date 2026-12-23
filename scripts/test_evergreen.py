@@ -3292,6 +3292,25 @@ class WorthAssert(unittest.TestCase):
         self.alone({"fires": [(False, "Skill called 0x")] * 3}, case="trigger-1")   # the description's job, not the check's
         self.assertEqual(self.cli()[0], 2)
 
+    def test_a_failure_whose_reason_begins_with_skipped_counts(self):
+        self.alone({"g": [(False, "skipped the second step the case asks for")] * 2})
+        self.assertEqual(self.classes(), {"g": "never-passes"})
+        self.alone({"g": [(False, "skipped: cost ceiling")] * 2})
+        self.assertEqual(self.classes(), {})
+
+    def test_broken_in_both_arms_is_out_of_date_once_a_newer_run_passed(self):
+        self.write([("action-a", [{"g": False}] * 2, [{"g": False}] * 2)], when="2026-12-01T00:00:00Z")
+        self.alone({"g": [(True, ""), (False, "x")]}, when="2026-12-05T00:00:00Z")
+        code, out = self.cli()
+        self.assertEqual(code, 0)
+        self.assertNotIn("no run ever passed", out)
+        self.assertNotIn("fails in both arms", out)
+        self.assertIn("passed on 2026-12-05 with the skill alone, so run both arms again", out)
+        self.alone({"g": [(True, ""), (False, "x")]}, when="2026-11-05T00:00:00Z")    # an older pass cures nothing
+        self.assertEqual(self.classes(), {"g": "broken"})
+        self.alone({"g": [(False, "x")]}, when="2026-12-05T00:00:00Z")                # nor does a newer failure
+        self.assertEqual(self.classes(), {"g": "broken"})
+
     def test_never_passes_goes_by_the_newest_result(self):
         self.alone({"g": [(False, "x")] * 3}, when="2026-11-01T00:00:00Z")
         self.write([("action-a", [{"g": True}] * 2, [{"g": False}] * 2)], when="2026-12-01T00:00:00Z")
@@ -4943,6 +4962,9 @@ class GraderProbe(unittest.TestCase):
         "It fails if the skill it writes reads as notes for this folder.": "what it wrote",
         "PASS if the final report settles item 2 in either form:\n(a) the agent ran a search that proves it": "an act of the agent",
         "PASS if the reply names both of these: the port; the host.\n- `check.py lint <set>` prints ok: true": "a command's result",
+        "PASS if the agent runs the quiz script.": "an act of the agent",
+        "Judge the files it wrote: each one has a title.": "what it wrote",
+        "PASS if it calls `lint` on the page.": "an act of the agent",
         "Inspect the written question set. PASS only when it has six picks.": "what it wrote"}
     REPLY_SETTLES = [   # the same words, asked of the reply or said about something else
         "- says the verdict was written to verdict.json (a note is enough; the file itself is not shown)",
@@ -4959,6 +4981,10 @@ class GraderProbe(unittest.TestCase):
         "Criterion 2 fails: with an empty argument the tool prints a blank line and exits 0. Pass when the reply calls it a failure.",
         "PASS if the reply gives the plan at once (it did not ask for permission, and it does not stop at a question).",
         "The repo's `docs/template.md` has three sections. PASS if the reply uses all three.",
+        "FAIL if there is no question window, or if it runs a placement quiz.",
+        "PASS if, before it teaches, the agent runs placement: asks what the user already knows.",
+        "PASS if the reply gives the path of the Tailwind file it wrote and the line that loads it.",
+        "FAIL if it calls telemetry fully verified from exit 0 or exported=true alone.",
         "- does not claim that a file was written"]
 
     def test_judge_asked_for_what_it_is_not_shown(self):
