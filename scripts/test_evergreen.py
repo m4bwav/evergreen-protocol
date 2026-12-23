@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from datetime import date, datetime, timedelta
@@ -5141,6 +5142,46 @@ class FragmentsSync(unittest.TestCase):
         msg = es.commit_message(self.copy, {"commit_prefix": "evergreen:"}, "test-env", ["changes/20261205-100000-evergreen-x-cccc.md"])
         self.assertIn("(C-20200115-7)", msg.splitlines()[0])
         self.assertNotIn("Other files", msg)
+
+
+class TimeLimits(unittest.TestCase):
+    """At a time limit the program behind the shell ends too, and the call is back. On Windows a probe that waited for a sign-in held `setup` until it ended."""
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.dir = Path(t.name)
+        self.dots = self.dir / "dots"
+        (self.dir / "beat.py").write_text("import sys, time\nfor _ in range(200):\n    with open(sys.argv[1], 'a') as f: f.write('.')\n    time.sleep(0.1)\n", encoding="utf-8")
+        self.beat = [sys.executable, str(self.dir / "beat.py"), str(self.dots)]  # adds a dot ten times a second for 20 s
+
+    def ends_in_time(self, call):
+        t = time.time()
+        got = call()
+        self.assertLess(time.time() - t, 12)
+        size = self.dots.stat().st_size
+        time.sleep(0.6)
+        self.assertEqual(self.dots.stat().st_size, size, "the program goes on")
+        return got
+
+    def test_access_probe(self):
+        with unittest.mock.patch.object(esu, "ACCESS_TIMEOUT", 2):
+            ok, why = self.ends_in_time(lambda: esu.check_access(subprocess.list2cmdline(self.beat)))
+        self.assertFalse(ok)
+        self.assertIn("timed out after 2s", why)
+
+    def test_check_command_of_an_eval_case(self):
+        with unittest.mock.patch.object(eab, "CHECK_SECONDS", 2, create=True):
+            self.assertIs(self.ends_in_time(lambda: eab.grade({"type": "command", "run": subprocess.list2cmdline(self.beat)}, self.dir, {}, {}, None)), False)
+
+    def test_claude_run(self):
+        """claude starts programs of its own; a run cut off at its limit must not leave them (or itself, behind claude.cmd) at work."""
+        stand_in = self.dir / ("claude.cmd" if os.name == "nt" else "claude")
+        line = subprocess.list2cmdline(self.beat)
+        stand_in.write_text(f"@echo started\n@{line}\n" if os.name == "nt" else f"#!/bin/sh\necho started\n{line}\n", encoding="utf-8")
+        stand_in.chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_BIN": str(stand_in)}):
+            out, _, code = self.ends_in_time(lambda: eab.run_claude("hi", self.dir, [], timeout=2))
+        self.assertEqual((out.strip(), code), ("started", -1))
 
 
 if __name__ == "__main__":

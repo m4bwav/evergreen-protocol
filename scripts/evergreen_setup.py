@@ -56,6 +56,7 @@ from datetime import date
 from pathlib import Path
 
 import evergreen as eg
+from run_limited import run_limited
 
 SETUP_FILE = "SETUP.md"
 CHECKABLE = ("command", "python", "env", "file", "url", "ollama", "access")
@@ -355,8 +356,8 @@ def check_access(probe: str) -> tuple[bool, str]:
     exit code and one redacted error line are kept: a probe's output can hold data the user did not ask to see."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", PGCONNECT_TIMEOUT="10", AZURE_CORE_ONLY_SHOW_ERRORS="true")
     try:
-        p = subprocess.run(probe, shell=True, capture_output=True, text=True, timeout=ACCESS_TIMEOUT,
-                           stdin=subprocess.DEVNULL, env=env, encoding="utf-8", errors="replace")
+        p = run_limited(probe, ACCESS_TIMEOUT, shell=True, capture_output=True, text=True,
+                        stdin=subprocess.DEVNULL, env=env, encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired:
         return False, (f"probe timed out after {ACCESS_TIMEOUT}s: a sign-in, password or install prompt (probes must be "
                        "non-interactive), or the network or VPN")
