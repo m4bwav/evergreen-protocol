@@ -260,6 +260,15 @@ class IntervalRule(unittest.TestCase):
         st = eg.compute_next(st, 0.4, NOW, jitter=False)  # pinned twice -> promoted
         self.assertEqual((st["tier"], st["interval_days"]), ("fast", 3))
 
+    def test_templates_spell_out_the_interval_rule_of_the_code(self):
+        root = Path(eg.__file__).resolve().parent.parent
+        times = {2.0: "twice", 3.0: "three times"}[eg.RULE["late_max"]]
+        for name in ("MAINTENANCE.md.template", "MAINTENANCE-POINTER.md.template"):
+            text = (root / "templates" / name).read_text(encoding="utf-8")
+            for want in (f"m ≥ 0.6 → I ÷ {eg.RULE['major_div']:g}", f"0.3 ≤ m < 0.6 → I ÷ {eg.RULE['change_div']:g}",
+                         f"m = 0 → I × {eg.RULE['quiet_mul']:g}", f"at most {times} the old I"):
+                self.assertIn(want, text, name)
+
     def test_a_late_check_counts_the_time_that_passed(self):
         def late(days, m, tier="fast", interval=5, **kw):
             st = state(tier, interval, last_checked=(NOW - timedelta(days=days)).strftime("%Y-%m-%d"), **kw)
@@ -805,6 +814,59 @@ class Scaffold(unittest.TestCase):
         r.write_text(head + "## Search plan\n\nLook at the subject, its tooling, the practice and testing.\n" + tail,
                      encoding="utf-8")
         self.assertTrue([n for n in eg.lint(d, st) if "Search plan is missing" in n], "words in a sentence are no plan")
+
+    def _long_log(self, name, eol="\n"):
+        d = Path(self.tmp.name) / name
+        eg.main(["init", str(d), "--name", name, "--topic", "t", "--tier", "moderate", "--standalone"])
+        runs = []
+        for i in range(12, 0, -1):
+            runs += [f"### T-202609{i:02d}-1 · 2026-09-{i:02d} · unittest · windows · 3/3", f"- run {i}: all passed",
+                     "```", "# a comment in a code block is no heading", "```", "#### Details", f"- detail of run {i}",
+                     "- led to: none", ""]
+        text = "# Tests: x\n\n<!-- Example:\n### T-20260101-1 · one line\n-->\n\n## Runs\n\n" + "\n".join(runs)
+        (d / "TESTS.md").write_bytes(text.replace("\n", eol).encode("utf-8"))
+        return d, text
+
+    def test_tests_archive_moves_the_oldest_runs_whole(self):
+        for eol in ("\n", "\r\n"):
+            d, text = self._long_log("log" + str(len(eol)), eol)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                eg.main(["tests-archive", str(d), "--keep", "50", "--dry-run"])
+            self.assertIn("would move 8 run(s)", out.getvalue())
+            self.assertFalse((d / "TESTS-ARCHIVE.md").exists())
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                eg.main(["tests-archive", str(d), "--keep", "50"])
+            self.assertIn("moved 8 run(s) to TESTS-ARCHIVE.md (T-20260908-1 back to T-20260901-1)", out.getvalue())
+            raw, arch = (d / "TESTS.md").read_bytes().decode("utf-8"), (d / "TESTS-ARCHIVE.md").read_bytes().decode("utf-8")
+            self.assertEqual("\r\n" in raw, eol == "\r\n")
+            self.assertEqual("\r\n" in arch, eol == "\r\n")
+            raw, arch = raw.replace("\r\n", "\n"), arch.replace("\r\n", "\n")
+            self.assertLessEqual(len(raw.splitlines()), 52)  # the pointer and its blank line come on top
+            self.assertIn("[TESTS-ARCHIVE.md](TESTS-ARCHIVE.md)", raw)
+            self.assertIn("<!-- Example:\n### T-20260101-1", raw)  # a run inside a comment is no run
+            for i in range(1, 13):  # each run is whole, and in one place only
+                block = text[text.index(f"### T-202609{i:02d}-1"):]
+                block = block[:block.index("- led to: none")]
+                self.assertEqual((block in raw, block in arch), (i > 8, i <= 8), i)
+            self.assertLess(arch.index("T-20260908-1"), arch.index("T-20260901-1"))
+
+    def test_tests_archive_twice_and_with_an_existing_archive(self):
+        d, _ = self._long_log("twice")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            eg.main(["tests-archive", str(d), "--keep", "80"])
+            eg.main(["tests-archive", str(d), "--keep", "50"])
+            eg.main(["tests-archive", str(d), "--keep", "50"])
+        self.assertIn("nothing to move", out.getvalue().splitlines()[-1])
+        arch = (d / "TESTS-ARCHIVE.md").read_text(encoding="utf-8")
+        ids = [r[4] for r in eg.test_log_runs(arch.split("\n"))]
+        self.assertEqual(ids, sorted(ids, reverse=True))
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(arch.count("# Tests archive"), 1)
+        self.assertEqual((d / "TESTS.md").read_text(encoding="utf-8").count("Older runs:"), 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            eg.main(["tests-archive", str(d), "--keep", "0"])
+        left = eg.test_log_runs((d / "TESTS.md").read_text(encoding="utf-8").split("\n"))
+        self.assertEqual([r[4] for r in left], ["T-20260912-1"])  # the newest run always stays
 
     def test_lint_wants_all_four_search_tracks(self):
         d = Path(self.tmp.name) / "tracks"
@@ -3898,6 +3960,20 @@ class HarvestTargetsTest(unittest.TestCase):
             self.assertEqual(rows[0]["weight"], "core")
             self.assertEqual(rows[0]["units"], ["pixel", "video"])
             self.assertEqual(rows[0]["keep"], ["H3"])
+
+    def test_a_faulty_list_is_named_and_left_out(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            good = self._unit(root, "good", [{"kind": "reddit", "sub": "comfyui"}])
+            bad = self._unit(root, "bad", [{"kind": "reddit"}])
+            broken = self._unit(root, "broken", [{"kind": "reddit", "sub": "a"}])
+            (broken / eh.FILE).write_text("{", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                rows = eh.merged([good, bad, broken])
+            self.assertEqual([r["id"] for r in rows], ["reddit/comfyui"])
+            self.assertIn("left out: ", err.getvalue())
+            self.assertEqual(len(err.getvalue().splitlines()), 2)
+            self.assertNotIn("good", err.getvalue().replace(str(root), ""))
 
     def test_add_writes_and_skips_duplicates(self):
         with tempfile.TemporaryDirectory() as t:

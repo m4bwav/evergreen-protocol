@@ -36,6 +36,7 @@ Commands
           [--compress-from REV]   a compress pass: exit 3 on a lost, unnamed or missing case, a SKILL.md of REV that is gone,
                                     or under 5% fewer SKILL.md tokens than REV
                                     record a suite run; prints the next T- id for TESTS.md
+  tests-archive <unit> [--keep 120] [--dry-run]   move the oldest runs of a long TESTS.md to TESTS-ARCHIVE.md
   failed  <unit> --case ID --class CLASS [--note ..]   record a failure seen in use; says whether research is due first
   eval-export <unit> [--out DIR] [--force]   write `claude plugin eval` case folders from evals/evals.json
   judge-sample <results...> --out FILE [--n 20]   a random sample of llm verdicts to label by hand
@@ -1558,7 +1559,7 @@ def lint(d: Path, st: dict) -> list[str]:
             if not re.search(r"^\s*(?:-\s*)?led to:", body, flags=re.M | re.I):
                 notes.append(f"{head}: no 'led to:' line (L-, C-, R- ids or none)")
         if len(txt.splitlines()) > BUDGETS["tests"]:
-            notes.append(f"{tp.name}: over {BUDGETS['tests']} lines; archive older runs to TESTS-ARCHIVE.md")
+            notes.append(f"{tp.name}: over {BUDGETS['tests']} lines; archive older runs to TESTS-ARCHIVE.md (evergreen.py tests-archive)")
     for fp in fragment_paths(d, st):  # one change per fragment, so the fold and the digest see whole entries
         ftxt = strip_comments(fp.read_text(encoding="utf-8", errors="replace"))
         n = len(re.findall(r"^###\s", ftxt, flags=re.M))
@@ -2956,6 +2957,89 @@ def cmd_tested(a):
     maybe_notify(d, st, a)
 
 
+RUN_HEAD_RE = re.compile(r"^(#{2,4})\s+(T-(\d{8})-?(\w*))")
+
+
+def test_log_runs(lines: list[str]) -> list[tuple]:
+    """(date, number, first line, line after the last, id) of every run in a TESTS.md. A run ends at the next run or at
+    the next heading of its own level or higher. Headings in comments and code blocks do not count."""
+    heads, fence, comment = [], False, False
+    for i, line in enumerate(lines):
+        if not comment and re.match(r"^\s*(```|~~~)", line):
+            fence = not fence
+        elif fence:
+            continue
+        elif not comment and re.match(r"^#{1,6}\s", line):
+            heads.append(i)
+        else:
+            comment = comment or "<!--" in line
+            comment = comment and "-->" not in line
+    out = []
+    for k, i in enumerate(heads):
+        m = RUN_HEAD_RE.match(lines[i])
+        if not m:
+            continue
+        end = next((j for j in heads[k + 1:] if RUN_HEAD_RE.match(lines[j])
+                    or len(re.match(r"#+", lines[j]).group()) <= len(m.group(1))), len(lines))
+        n = re.search(r"\d+", m.group(4))
+        out.append((m.group(3), int(n.group()) if n else 0, i, end, m.group(2)))
+    return out
+
+
+def archive_runs(text: str, archive: str, name: str, keep: int) -> tuple[str, str, list[str]]:
+    """Move the oldest runs of a TESTS.md to its archive until `keep` lines are left. The newest run always stays.
+    Returns both texts and the ids that moved, newest first."""
+    lines = text.rstrip("\n").split("\n")
+    size, out = len(lines), []
+    for run in sorted(test_log_runs(lines))[:-1]:
+        if size <= keep:
+            break
+        out.append(run)
+        size -= run[3] - run[2]
+    if not out:
+        return text, archive, []
+    out.reverse()
+    moved = ["\n".join(lines[a:b]).strip("\n") for _, _, a, b, _ in out]
+    gone = {i for _, _, a, b, _ in out for i in range(a, b)}
+    body = "\n".join(line for i, line in enumerate(lines) if i not in gone)
+    if "TESTS-ARCHIVE.md" not in body:
+        pointer = "Older runs: [TESTS-ARCHIVE.md](TESTS-ARCHIVE.md)."
+        first = test_log_runs(body.split("\n"))[0]
+        rest = body.split("\n")
+        body = "\n".join(rest[:first[2]] + [pointer, ""] + rest[first[2]:])
+    body = re.sub(r"\n{3,}", "\n\n", body).rstrip("\n") + "\n"
+    if not archive.strip():
+        archive = f"# Tests archive: {name}\n\nOlder runs of [TESTS.md](TESTS.md), newest first.\n"
+    old = archive.rstrip("\n").split("\n")
+    at = min((r[2] for r in test_log_runs(old)), default=len(old))
+    archive = "\n".join(old[:at]).rstrip("\n") + "\n\n" + "\n\n".join(moved) + "\n"
+    if at < len(old):
+        archive += "\n" + "\n".join(old[at:]) + "\n"
+    return body, archive, [r[4] for r in out]
+
+
+def cmd_tests_archive(a):
+    """Bring a long TESTS.md back under its budget: the oldest runs go to TESTS-ARCHIVE.md, unchanged."""
+    d, st = load_state(a.unit)
+    p = Path(d) / ((st.get("files") or {}).get("tests") or "TESTS.md")
+    if not p.exists():
+        print(f"{st['name']}: no {p.name}")
+        return
+    q = p.with_name("TESTS-ARCHIVE.md")
+    raw = p.read_bytes().decode("utf-8")
+    old = q.read_bytes().decode("utf-8") if q.exists() else ""
+    text, archive, ids = archive_runs(raw.replace("\r\n", "\n"), old.replace("\r\n", "\n"), st["name"], a.keep)
+    before, after = len(raw.splitlines()), len(text.splitlines())
+    if not ids:
+        print(f"{st['name']}: {p.name} has {before} lines; nothing to move (--keep {a.keep})")
+        return
+    verb = "would move" if a.dry_run else "moved"
+    print(f"{st['name']}: {verb} {len(ids)} run(s) to {q.name} ({ids[0]} back to {ids[-1]}); {p.name} {before} -> {after} lines")
+    if not a.dry_run:  # the archive first: if the second write fails, a run is there twice and never lost
+        write_lf(q, archive.replace("\n", "\r\n") if "\r\n" in (old or raw) else archive)
+        write_lf(p, text.replace("\n", "\r\n") if "\r\n" in raw else text)
+
+
 def cmd_failed(a):
     """A failure seen in use (not a suite run): remember the case, then say whether to research first or tune directly."""
     d, st = load_state(a.unit)
@@ -3791,6 +3875,9 @@ def main(argv=None):
     s.add_argument("unit"); s.add_argument("--out", help="folder for the cases (default: <unit>/evals/cases; for a skill of a plugin, <plugin root>/evals/<skill>)")
     s.add_argument("--force", action="store_true", help="rewrite case folders that already exist (they may have been tuned by hand)")
     s.set_defaults(fn=cmd_eval_export)
+    s = sp.add_parser("tests-archive", parents=[common], help="move the oldest runs of a long TESTS.md to TESTS-ARCHIVE.md"); s.add_argument("unit")
+    s.add_argument("--keep", type=int, default=120, help="lines that TESTS.md may keep (default 120; the budget is 150)")
+    s.add_argument("--dry-run", action="store_true", help="say what would move and write nothing"); s.set_defaults(fn=cmd_tests_archive)
     s = sp.add_parser("failed", parents=[common], help="record a failure seen in use and decide research-first or tune"); s.add_argument("unit"); s.add_argument("--case", required=True)
     s.add_argument("--class", dest="cls", required=True, choices=FAILURE_CLASSES); s.add_argument("--note"); s.set_defaults(fn=cmd_failed)
     s = sp.add_parser("use-log", parents=[common], help="PostToolUse hook body: log a Skill use from the JSON payload on stdin"); s.add_argument("--file", help="read the payload from a file instead of stdin"); s.set_defaults(fn=cmd_use_log)
