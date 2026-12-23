@@ -35,7 +35,7 @@ Commands
   test-init <unit>                  add TESTS.md, evals/evals.json and the tests block to an existing skill or plugin
   tested  <unit> --passed N --failed N [--failing id,id] [--harness H] [--env E] [--note ..] [--target id]  (gate: exit 3 on regression or tie)
           [--compress-from REV]   a compress pass: exit 3 on a lost, unnamed or missing case, a SKILL.md of REV that is gone,
-                                    a safeguard of REV that stands on no page (--drop-safeguards "REASON" lets it go),
+                                    a safeguard of REV that stands on no page or only weaker (--drop-safeguards "REASON" lets it go),
                                     or under 5% fewer SKILL.md tokens than REV
                                     record a suite run; prints the next T- id for TESTS.md
   tests-archive <unit> [--keep 120] [--dry-run]   move the oldest runs of a long TESTS.md to TESTS-ARCHIVE.md
@@ -3070,14 +3070,15 @@ def clip(text: str, n: int = 160) -> str:
 
 def safeguard_lines(rules, reason: str | None) -> tuple[bool, list[str]]:
     """(may the cut stand, lines) for evergreen_safeguards.dropped: the paper's losing gate looked at the score alone."""
+    import evergreen_safeguards as sg
     gone, moved, also = rules
     lines = []
     if gone and not reason:
-        lines = [f"SAFEGUARD GONE: {len(gone)} sentence(s) that hold the agent back stand on no page of the unit; no case fails "
-                 "when one of several overlapping safeguards goes (arXiv:2610.38392)"]
+        lines = [f"SAFEGUARD GONE: {len(gone)} sentence(s) that hold the agent back stand on no page of the unit, or no longer as "
+                 "strict; no case fails when one of several overlapping safeguards goes (arXiv:2610.38392)"]
     elif gone:
         lines = [f"SAFEGUARD DROPPED, {reason} (write the reason into the T- entry):"]
-    lines += [f'  - "{clip(r)}"' + (f'\n    nearest now: "{clip(n)}"' if n else "") for r, n in gone]
+    lines += [f'  - "{clip(r)}"' + (f'\n    {"weaker or turned round" if sg.changed(r, n) else "nearest"} now: "{clip(n)}"' if n else "") for r, n in gone]
     if moved:
         lines += ["SAFEGUARD MOVED to a page that is read on demand, so it does not hold on every use:"] + [f'  - "{clip(r)}" -> {p}' for r, p in moved]
     if also:

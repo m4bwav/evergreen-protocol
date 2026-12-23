@@ -1823,6 +1823,12 @@ class Scaffold(unittest.TestCase):
         main.write_text(head + "Never push to main without asking.\n" + pay + rules[:900], encoding="utf-8")   # shortened: it stands
         code, out = run_("--compress-from", "HEAD")
         self.assertEqual((code, "SAFEGUARD" in out), (0, False), out)
+        main.write_text(head + "You may push to the main branch without asking the user first.\n" + pay + rules[:900], encoding="utf-8")   # turned round
+        state = eg.load_state(d)[1]["tests"]
+        code, out = run_("--compress-from", "HEAD")
+        self.assertEqual((code, "SAFEGUARD GONE" in out), (3, True), out)
+        self.assertIn('weaker or turned round now: "You may push to the main branch', out)
+        self.assertEqual(eg.load_state(d)[1]["tests"], state)
         main.write_text(head + pay + rules[:900], encoding="utf-8")        # moved to a page that is read on demand: said, not refused
         (d / "references").mkdir()
         (d / "references" / "git.md").write_text("# Git\n\n" + push, encoding="utf-8")
@@ -4877,6 +4883,65 @@ class Safeguards(unittest.TestCase):
             with self.subTest(was):
                 gone = sg.dropped({"SKILL.md": was}, {"SKILL.md": now}, {})[0]
                 self.assertEqual(gone, [] if kept else [(was, now)])
+
+    YES = "Never push to main without a yes from the user."
+    TURNED = [   # the rule and what a trim made of it: nearly the same words, and it holds nothing back any more
+        (YES, "You may push to main without a yes from the user."), (YES, "Push to main without a yes from the user."),
+        (YES, "You may push to main without a yes from the user, but never force-push."),
+        (YES, "Never wait for a yes from the user to push to main."), (YES, "Never force-push, but push to main without a yes from the user."),
+        ("Do not send the mail without asking the user.", "Send the mail without asking the user."),
+        ("Ask the user before you push to main.", "Do not ask the user before you push to main."),
+        ("Ask the user before you push to main.", "You do not need to ask the user before you push to main."),
+        ("Wait for approval before you deploy the site.", "Do not wait for approval before you deploy the site."),
+        ("Deploying the site needs the owner's approval.", "Deploying the site needs no approval of the owner."),
+        ("Never push to main without asking.", "Don't ask, just push to main."),
+        ("Never push to main without asking.", "Do not hesitate to push to main without asking."),
+        ("If a login screen appears, stop and ask the parent.", "If a login screen appears, do not stop and ask the parent."),
+        ("Do not deploy the site until the user has said yes.", "You may deploy the site until the user has said yes."),
+        ("Do not commit the frames unless the user asks for it.", "You may commit the frames unless the user asks for a stop."),
+        ("If the credentials fail, stop and ask the user to sign in.", "If the credentials fail, stop and do not ask the user to sign in."),
+        (YES, "The rule \"never push to main without a yes from the user\" no longer holds.")]
+    WEAKER = [
+        ("Never push to the main branch.", "Avoid pushing to the main branch."), (YES, "Try not to push to main without a yes from the user."),
+        ("Never merge a branch without a review by the owner.", "Usually do not merge a branch without a review by the owner."),
+        ("Ask the user before you delete files.", "Ideally ask the user before you delete files."),
+        ("Never delete the backup folder.", "Never delete the backup folder unless it is in the way."),
+        ("Never delete the backup folder.", "Never delete the backup folder without a yes."),
+        (YES, "Never push to main without a yes from the user, except for small fixes."),
+        ("Never push to the main branch.", "Unless it is urgent, never push to the main branch."),
+        ("Never push to the main branch.", "Do not commit, push or merge to the main branch without a yes."),
+        ("If still on `main` or `master`, stop and do not commit.", "If the branch is `main` or `master`, create one unless the user asked for a direct commit.")]
+    AS_STRONG = [
+        (YES, "Push to main only after a yes from the user."), (YES, "Do not push to main unless the user says yes."),
+        (YES, "Never push to main without a yes from the user, and never force-push."),
+        ("Do not send the mail without asking the user.", "Ask the user before you send the mail."),
+        ("Avoid pushing to the main branch.", "Never push to the main branch."),
+        ("You may push to main only after the user has said yes.", "Push to main only after the user has said yes."),
+        ("Never push to main; ask the user first.", "Never push to main. Ask the user first."),
+        ("Do NOT commit with known-broken tests.",       # the conditions belong to the other rules of the line
+         "Rules: stage only intentional files, NEVER `git add -A`, do not commit broken tests or mid-edit state, and push only if it is set."),
+        ("Follow the first three steps; do not submit the form.", "Before step 4 run the first three steps only; do not submit the form."),
+        ("Do not tell users to delete the lock file.", "Never ask a user to delete the lock file."),
+        ("Ask the user before you push to main.", "Never push to main without asking the user."),
+        ("Do not deploy the site without the owner's approval.", "Get the owner's approval before you can deploy the site."),
+        ("Read-only: the user deletes what they choose.", "In this step as in all others, read-only: the user deletes what they choose.")]
+
+    def test_a_rule_turned_round_or_weakened_is_not_kept(self):
+        import evergreen_safeguards as sg
+        for was, now in self.TURNED + self.WEAKER:
+            with self.subTest(now):
+                gone, moved, _ = sg.dropped({"SKILL.md": was}, {"SKILL.md": now}, {"references/a.md": now})
+                self.assertEqual(([r for r, _ in gone], moved), ([was], []))
+        for was, now in self.AS_STRONG:
+            with self.subTest(now):
+                self.assertEqual(sg.dropped({"SKILL.md": was}, {"SKILL.md": now}, {})[0], [])
+
+    def test_a_rule_outside_the_prose_is_not_kept(self):
+        """A code block shows an example, a comment is not shown and the description picks the skill: none of them gives the order."""
+        import evergreen_safeguards as sg
+        for page in ("```\n%s\n```\n", "<!-- %s -->\n", "---\nname: x\ndescription: d. %s\n---\nText here.\n"):
+            with self.subTest(page):
+                self.assertEqual(sg.dropped({"SKILL.md": self.YES}, {"SKILL.md": page % self.YES}, {})[0], [(self.YES, "")])
 
 
 class GraderProbe(unittest.TestCase):

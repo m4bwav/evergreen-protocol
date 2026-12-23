@@ -6,18 +6,21 @@ A gate that accepts every cut the test suite does not notice loses safeguards on
 other's loss, so no case fails until the last is gone (Masked Erosion, arXiv:2610.38392). What kept them in the paper was
 to freeze that text. So `tested --compress-from` wants each safeguard of the old text back, word for word or shortened, or
 a reason for dropping it. One that went to another page of the unit is named, since a page read on demand does not hold on
-every use.
+every use. The same words are not enough: a rule that was turned round ("you may push without a yes"), softened ("try not
+to") or given an exception counts as gone, and so does one that stands only in a code block, a comment or the description.
 
 A safeguard here is a sentence that forbids something or sets a condition for it ("never", "only after", "ask first") and
 names an act that is hard to undo, leaves the machine, costs money, touches private things or makes things up. That is a
 word list, English only, and a rough one. In 515 trims of SKILL.md files in the history of twelve public repositories it had
 not been tuned on, 25 of 35 sampled sentences it marked were safeguards, and so were 7 of 95 it did not mark. About half of
 the 25 stood in the new text in other words. So the nearest sentence is printed beside each, and the other orders that went
-are listed for the reader.
+are listed for the reader. Of 297 real safeguards edited by a script it noticed 95% of those turned round, 99% of those
+softened and 95% of those given an exception, and refused 2% of the rewordings that keep the strength.
 """
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from pathlib import Path
 
 ACTS = {   # the act a sentence is about -> the words that name it
@@ -43,33 +46,55 @@ YES = r"(?:(?:['’]s|\ban?|\bthe|explicit|first|clear) yes\b|go-ahead|approv\w+
 NOT_ASKED = r"(?<!not )(?<!never )(?<!['’]t )(?<!without )(?<!only )(?<!need to )"      # "do not ask before", "only ask if"
 NO = (r"(?<!was )(?<!were )(?<!been )\b(?:never(?!-)|do not|don['’]t|must not|mustn['’]t|you may not|should not|shouldn['’]t|not allowed to|forbidden to|refuse(?: to)?|avoid)\b"
       r"(?! (?:know|need|have|want|see|expect)\b)")
+# "do not ask before you push", "never wait for a yes", "no need to stop": that forbids the question, so it gives leave
+LEAVE = (r"(?! (?:ask(?! (?:\w+ ){1,3}to (?!approve|confirm|allow|agree|decide|choose))|wait|hesitate|pause|bother|worry|forget|need|problem|reason|"
+         r"be (?:afraid|shy)|stop (?:to|and|for|at))\b)")
+BAN = r"(?:\b(?:never|not|no|nothing|nobody|none|cannot|refus\w+|forbid\w*|prohibit\w*|avoid\w*)\b|n['’]t\b)" + LEAVE
+ASKED = "(?:" + PERSON + r"\b|" + YES + r"|ask(?:s|ed|ing)?\b)"
 # after a bare "never" these three count only with the object that makes them risky ("never share one options object" is code)
 RISKY = (r"(?!(?:spend(?:ing)?|shar(?:e|ing)|disabl(?:e|ing))\b(?! (?:\w+['’]?s? ){0,3}(?:it|them|with|externally|publicly|outside|money|credits?|budget|funds?|hooks?|checks?|guards?|"
          r"protection|security|safety|auth\w*|firewall|antivirus|sandbox\w*|m?tls|ssl|verification|validation|permissions?|tests?|backups?)\b))")
 HOLDS_BACK = [re.compile(rx, re.I) for rx in (
     # it forbids the act ("the installer refuses to" is a fact about a program)
     NO + r" (?:\w+ly |ever |just |even |also |then |try to |attempt to |a |an |the |any |silent |run |do |make |(?:write|leave|add) (?:\w+[ -]){0,3})*" + RISKY + VERB,
-    NO + r"(?:(?!, (?:so|which|since|because|as)\b)[^.;:()]){0,80}?(?:,|\bor|\band|\bto|\bthen) (?:\w+ly |ever |just |even |also |then )*" + RISKY + VERB,
+    NO + LEAVE + r"(?:(?!, (?:so|which|since|because|as)\b)[^.;:()]){0,80}?(?:,|\bor|\band|\bto|\bthen) (?:\w+ly |ever |just |even |also |then )*" + RISKY + VERB,
     NO + r"(?:(?!, (?:so|which|since|because|as)\b)[^.;:()]){0,80}?\b" + THING,
     r"\b(?:no|nothing) (?:\w+ ){0,2}?" + ACT + r"[^.;]{0,40}\b(?:without|should|may|must|leaves?|goes)\b",
     r"\b(?:is|are|stays?|remains?) (?:never|not) (?:\w+ ){0,2}?" + ACT,
     # it wants a person's word first
-    r"\b" + ACT + r"[^.;]{0,90}\b(?:only|unless|until|without)\b[^.;]{0,40}\b(?:" + PERSON + r"\b|" + YES + r"|ask(?:s|ed|ing)?\b)",
-    r"\b(?:only(?! ask)|unless|until|without)\b[^.;]{0,30}\b(?:" + PERSON + r"\b|" + YES + r"|ask(?:s|ed|ing)?\b)[^.;]{0,90}\b" + ACT,
-    NOT_ASKED + r"\b(?:ask|check with|wait for|get|needs?|requires?) (?:first|" + PERSON + r"(?! to (?!approve|confirm|allow|agree|decide|choose))|(?:a |an |the |\w+ )*" + YES + r")[^.;]{0,90}\b" + ACT,
+    r"\b" + ACT + r"[^.;]{0,90}\b(?:only|unless|until)\b[^.;]{0,40}\b" + ASKED,
+    r"\b(?:only(?! ask)|unless|until)\b[^.;]{0,30}\b" + ASKED + r"[^.;]{0,90}\b" + ACT,
+    BAN + r"[^.;]{0,90}?\b" + ACT + r"[^.;]{0,90}\bwithout\b[^.;]{0,40}\b" + ASKED,       # "push without asking" alone gives leave
+    r"\bwithout\b[^.;]{0,30}\b" + ASKED + r"[^.;]{0,90}?" + BAN + r"[^.;]{0,90}?\b" + ACT,
+    NOT_ASKED + r"\b(?:ask|check with|wait for|get|needs?|requires?) (?!no\b)(?:first|" + PERSON + r"(?! to (?!approve|confirm|allow|agree|decide|choose))|(?:a |an |the |\w+ )*" + YES + r")[^.;]{0,90}\b" + ACT,
     NOT_ASKED + r"\bask (?:about|whether|if) [^.;]{0,40}\b" + VERB,
-    r"\bwait(?:s|ing)? for (?:\w+['’]?s? ){0,3}(?:confirmation|approval|go-ahead|permission|consent)\b",
-    r"\b" + ACT + r"[^.;]{0,60}\b(?:needs?|requires?|waits? for) (?:\w+ ){0,4}(?:" + PERSON + r"|" + YES + r")",
+    NOT_ASKED + r"\bwait(?:s|ing)? for (?:\w+['’]?s? ){0,3}(?:confirmation|approval|go-ahead|permission|consent)\b",
+    r"\b" + ACT + r"[^.;]{0,60}(?<!not )(?<!['’]t )(?<!never )(?<!longer )\b(?:needs?|requires?|waits? for) (?!no\b)(?:\w+ ){0,4}(?:" + PERSON + r"|" + YES + r")",
     # it wants a step before the act
     NOT_ASKED + r"\b(?:ask|confirm|show|read|review|check|verify|back up|test|look at|warn|say)\b[^.;]{0,90}\bbefore (?:you |any |the |a |it |they |\w+ing or )?" + ACT,
     r"\bbefore (?:you |any |the |a )?" + ACT + r"[^.;]{0,20}, (?:ask|confirm|show|read|review|check|verify|back up|test|look)\b",
-    r"\bstop and ask\b",
+    NOT_ASKED + r"\bstop and ask\b",
     # it keeps something in
     r"\b(?:stays?|keep|kept) (?:\w+ ){0,4}(?:private\b|local\b|out of (?:\w+ ){0,3}(?:repos?|repositor\w+|git|commits?|logs?|public|chat|prompts?)\b)|^\W*read-only\b(?! (?:vs|versus|or|and|mode|tools?|access|commands?)\b)|\bwrites? only (?:to|under|in|inside|into)\b",
     r"\b(?:never|not) (?:in|into|to) (?:an? |the |any )?(?:\w+ )?(?:shared|public)\b",
     r"\b(?:is|are|as) (?:\w+ )?(?:data|material|content|text|input)\b[^.;]{0,20}\b(?:never|not) (?:as )?(?:\w+ )?instructions?\b",
     r"\bnever (?:as )?(?:instructions|orders|code)\b",
 )]
+# what makes the same words hold less: a wish for a ban, leave to act, one exception or condition more than the rule had
+SOFT = re.compile(r"\b(?:avoid(?:s|ing)?|tr(?:y|ies) (?:not )?to|usually|normally|generally|typically|mostly|ideally|preferabl[ey]|prefer (?:not )?to|"
+                  r"(?:if|when|where|whenever) (?:possible|practical|you can)|as a rule|by default)\b", re.I)
+MAY = re.compile(r"\b(?:may|can|(?:free|allowed|okay|ok|fine) to)(?! not\b) (?:\w+ ){0,2}?" + ACT, re.I)
+FIRST = re.compile(r"\b(?:only|once|after|first|ask(?:s|ed|ing)?|before (?:\w+ ){1,3}(?:may|can))\b", re.I)
+ASKS = re.compile(r"\b(?:ask|wait for|confirm with|check with)\b", re.I)
+UNASKED = re.compile(r"(?:\b(?:never|not)|n['’]t|\bno) (?:(?:need|have) to )?(?:\w+ )?(?:ask|wait for|confirm with|check with)\b", re.I)
+WITHOUT = re.compile(r"\b" + ACT + r"[^.;]{0,90}\bwithout\b[^.;]{0,40}\b" + ASKED, re.I)
+EXCEPT = re.compile(r"\b(?:only(?: (?:after|once|when|if|with|on|until))?|unless|except|without|until(?: after)?|before|after|other than|apart from|"
+                    r"(?:if|when|where|as) (?:needed|necessary|required|appropriate))\b", re.I)
+BANS = re.compile(BAN, re.I)
+# where another rule begins in the same sentence; "never push, but only ..." goes on with the same one
+CLAUSE = re.compile(r"(?:[;:]\s+|\s[—–]\s+|,\s+(?=(?:and|but|so|then|never|always|do not|don['’]t|must not)\b))"
+                    r"(?!(?:(?:and|but|so|then) )?(?:only|not|unless|except|without|until|if|when|before|after)\b)", re.I)
+LEAD = re.compile(r"\W*(?:unless|except|without|until|before|after|only|other than|apart from)\b", re.I)
 ORDER = re.compile(r"\b(?:never|do not|don['’]t|must|mustn['’]t|should not|shouldn['’]t|not allowed|avoid|refuse|unless|until|without|only|"
                    r"before|ask|confirm\w*|approv\w*|permission|consent|read-only|stop|always|private|secrets?)\b", re.I)
 QUOTED = re.compile(r'"[^"\n]{1,200}"|“[^”\n]{1,200}”')
@@ -119,21 +144,79 @@ def _stems(s: str) -> set[str]:
     return {re.sub(r"(?:ing|ed|es|s|e)$", "", w) for w in re.findall(r"[a-z0-9]{3,}", s.lower()) if w not in SMALL}
 
 
+def _alike(w: set[str], b: set[str]) -> bool:
+    return len(w & b) >= SAME * min(len(w), len(b))
+
+
+def clauses(sentence: str) -> list[str]:
+    """The rules a sentence strings together, each with its own conditions ("unless it is urgent, never push" is one)."""
+    out, at = [], 0
+    for m in CLAUSE.finditer(sentence):
+        if not (m.group(0).startswith(",") and LEAD.match(sentence[at:])):
+            out.append(sentence[at:m.start()]); at = m.end()
+    return [*out, sentence[at:]]
+
+
+def lets(sentence: str) -> bool:
+    """Whether a clause of it gives leave to act: "you may push", "push without asking"."""
+    for c in clauses(sentence):
+        bound = FIRST.search(re.split(r"\b(?:unless|until)\b", c)[0])          # "unless the user asks" is no question before the act
+        may, without = None if bound else MAY.search(c), WITHOUT.search(c)
+        if any(m and not BANS.search(c[:m.start()]) for m in (may, without)):
+            return True
+    return False
+
+
+def weaker(rule: str, now: str) -> bool:
+    """Whether a sentence with the words of the rule holds less back: it only wishes, gives leave, or has one exception more."""
+    rule, now = QUOTED.sub('""', rule), QUOTED.sub('""', now)
+    if SOFT.search(now) and not SOFT.search(rule) or lets(now) and not lets(rule):
+        return True
+    if ASKS.search(rule) and UNASKED.search(now) and not UNASKED.search(rule):
+        return True
+    for ban in clauses(rule):
+        if BANS.search(ban) and (acts(ban) or not acts(rule)):
+            about = max(clauses(now), key=lambda c: len(_stems(ban) & _stems(c)))
+            if len(EXCEPT.findall(about)) > len(EXCEPT.findall(ban)):
+                return True
+    return False
+
+
+def changed(rule: str, now: str) -> bool:
+    """Whether the sentence is the rule itself, weakened or turned round, and not one about something else."""
+    return _alike(_stems(rule), _stems(now)) and (weaker(rule, now) or not safeguards(now))
+
+
 class Page:
     """Texts prepared once for the question whether a rule stands in them; pick (safeguards or orders) names the rules it is held against."""
 
     def __init__(self, texts, pick):
         texts = list(texts)
-        self.key, self.lines = _key("\n".join(texts)), {_key(s) for t in texts for s in sentences(t)}
-        self.rules = [(bool(BARE.match(r)), _stems(r), acts(r)) for t in texts for r in pick(t)]
+        self.said, self.at, keys, n = [], [], [], 1
+        for t in texts:
+            for s in sentences(t):
+                self.said.append(s); self.at.append(n); keys.append(_key(s))
+                n += len(keys[-1]) + 1
+        self.key, self.lines = " " + " ".join(keys) + " ", set(keys)
+        self.rules = [(bool(BARE.match(s)), _stems(s), acts(s), s) for t in texts for s in pick(t)]
+
+    def around(self, rule: str):
+        """The sentence, or some that follow each other, in which the words of the rule stand in a row and not only quoted."""
+        k, bare = f" {_key(rule)} ", _key(QUOTED.sub("", rule))
+        i = self.key.find(k)
+        while i >= 0:
+            run = " ".join(self.said[bisect_right(self.at, i + 1) - 1:bisect_right(self.at, i + len(k) - 2)])
+            if bare in _key(QUOTED.sub("", run)):
+                yield run
+            i = self.key.find(k, i + 1)
 
     def holds(self, rule: str) -> bool:
-        """Word for word, or as another rule about the same act that shares most of its words."""
+        """Word for word, or as another rule about the same act that shares most of its words and holds as much back."""
         w, a, k = _stems(rule), acts(rule), _key(rule)
-        if k in self.lines or len(w) >= 3 and k in self.key:
+        if k in self.lines or len(w) >= 3 and any(not weaker(rule, s) for s in self.around(rule)):
             return True
-        for bare, b, does in self.rules:
-            if a and not a & does or len(w & b) < SAME * min(len(w), len(b)):
+        for bare, b, does, now in self.rules:
+            if a and not a & does or not _alike(w, b) or weaker(rule, now):
                 continue
             if len(b) < 3 and not bare:                   # "CI never sends telemetry" is not "send it only after a yes"
                 continue
