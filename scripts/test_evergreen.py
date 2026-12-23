@@ -3894,14 +3894,8 @@ class Wrapup(unittest.TestCase):
         self.assertEqual(h["tokens"]["turns"], 7)
         self.assertIn("C1:", ewu.render(h))
 
-    def _harvest(self, rows):
-        with tempfile.TemporaryDirectory() as td:
-            f = Path(td) / "calls.jsonl"
-            f.write_text("".join(json.dumps(x) + "\n" for x in rows), encoding="utf-8")
-            return ewu.harvest(f)
-
-    def _calls(self, *batches):
-        """The rows of a session of tool calls: each batch is sent at once, as (tool, input, error text or None) per call."""
+    def _calls(self, td, *batches):
+        """A session of tool calls: each batch is sent at once, as (tool, input, error text or None) per call."""
         lines, n = [{"type": "user", "message": {"content": "go"}}], 0
         for batch in batches:
             ids = [f"t{n + i}" for i in range(len(batch))]
@@ -3911,11 +3905,14 @@ class Wrapup(unittest.TestCase):
             lines.append({"type": "user", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": t, "content": err or "ok", "is_error": err is not None}
                 for t, (_, _, err) in zip(ids, batch)]}})
-        return lines
+        f = Path(td) / "calls.jsonl"
+        f.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        return ewu.harvest(f)
 
     def _after_errors(self, *batches):
         """The error section for those calls: per error its next calls as (result, call), and the printed text."""
-        h = self._harvest(self._calls(*batches))
+        with tempfile.TemporaryDirectory() as td:
+            h = self._calls(td, *batches)
         return [[(n["result"], n["call"]) for n in e["next"]] for e in h["errors"]], ewu.render(h).split("\n## ")[3]
 
     def test_an_error_lists_the_next_calls_and_never_names_a_fix(self):
@@ -3934,11 +3931,9 @@ class Wrapup(unittest.TestCase):
     def test_next_calls_are_of_the_same_tool_after_the_last_such_error(self):
         sh = lambda cmd, err=None: ("Bash", {"command": cmd}, err)  # noqa: E731
         read = ("Read", {"file_path": "x"}, None)
-        # one sent in the same batch as the failure was no answer to it; another tool's call is not listed; three at most
         nexts, _ = self._after_errors([sh("a", "error: x"), sh("sent with a")], [read], [sh("b")], [sh("c", "error: y")], [read], [sh("d")], [sh("e")])
         self.assertEqual(nexts, [[("ok", "b"), ("failed", "c"), ("ok", "d")], [("ok", "d"), ("ok", "e")]])
-        # the same error twice: what followed the last one, beside the call that failed last
-        nexts, text = self._after_errors([sh("a", "error: x")], [sh("a -v", "error: x")], [sh("b")])
+        nexts, text = self._after_errors([sh("a", "error: x")], [sh("a -v", "error: x")], [sh("b")])  # twice: what followed the last one
         self.assertEqual(nexts, [[("ok", "b")]])
         self.assertIn("x2: error: x | e.g. a -v", text)
         self.assertEqual(self._after_errors([sh("a", "error: x")], [read])[0], [[]])
@@ -3950,54 +3945,37 @@ class Wrapup(unittest.TestCase):
             nexts, _ = self._after_errors([(tool, {arg: "a"}, "error: y")], *[[(tool, {arg: "x" * (n - pad)}, None)] for n in (110, 111)])
             self.assertEqual([(len(c), c.endswith("...")) for _, c in nexts[0]], [(110, False), (110, True)])
 
-    def _read(self, n, path, **reply):
-        return {"type": "assistant", "requestId": reply.get("request"), "message": {"id": reply.get("id"), "content": [
-            {"type": "tool_use", "id": n, "name": "Read", "input": {"file_path": path}}]}}
+    def _rows(self, name, reply, err=None, key="id"):
+        """The two rows of one Read call: the call, sent in that reply, and its result."""
+        ids = {"id": None, "requestId": None, key: reply}
+        return [{"type": "assistant", "timestamp": "2026-12-20T09:00:00.000Z", "requestId": ids["requestId"], "message": {"id": ids["id"], "usage": {"input_tokens": 1},
+                 "content": [{"type": "tool_use", "id": name, "name": "Read", "input": {"file_path": name}}]}},
+                {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": name, "is_error": bool(err), "content": [{"type": "text", "text": err or "fine"}]}]}}]
 
-    def _result(self, n, err=None):
-        return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": n, "content": err or "ok", "is_error": bool(err)}]}}
-
-    def _next(self, rows):
-        return [[(n["result"], n["call"]) for n in e["next"]] for e in self._harvest(rows)["errors"]]
+    def _next(self, *rows):
+        """Per error in these rows: how often it came, and its next calls as (result, call)."""
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "rows.jsonl"
+            f.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            return [(e["count"], [(n["result"], n["call"]) for n in e["next"]]) for e in ewu.harvest(f)["errors"]]
 
     def test_calls_of_the_failed_calls_own_reply_are_not_next(self):
-        read, res = self._read, self._result
-        for key in ("id", "request"):  # the reply is known by its message id, else by its request
-            one, two = {key: "r1"}, {key: "r2"}
-            fail, sibling = [read("1", "agents.md", **one), res("1", "error: gone")], [read("2", "plan.md", **one), res("2")]
-            last = [read("3", "AGENTS.md", **two), res("3")]
-            self.assertEqual(self._next(fail + sibling + last), [[("ok", "AGENTS.md")]])  # call, result, call, result
-            self.assertEqual(self._next([fail[0], sibling[0], fail[1], sibling[1]] + last), [[("ok", "AGENTS.md")]])
-            # the same error again in a second reply: that reply's other calls are left out too
-            again = [read("4", "x.md", **two), res("4", "error: gone"), read("5", "y.md", **two), res("5")]
-            self.assertEqual(self._next(fail + sibling + again + [read("6", "z.md", **{key: "r3"}), res("6")]), [[("ok", "z.md")]])
-        # neither id: a row is its own reply, so a later one is still listed
-        self.assertEqual(self._next([read("1", "a"), res("1", "error: gone"), read("2", "b"), res("2")]), [[("ok", "b")]])
+        for key in ("id", "requestId"):  # a reply is known by its message id, else by its request
+            bad, sibling, later = self._rows("a", "r1", "error: x", key), self._rows("b", "r1", None, key), self._rows("c", "r2", None, key)
+            self.assertEqual(self._next(*bad, *sibling, *later), [(1, [("ok", "c")])])  # call, result, call, result
+            self.assertEqual(self._next(bad[0], sibling[0], bad[1], sibling[1], *later), [(1, [("ok", "c")])])
+            again = self._rows("c", "r2", "error: x", key) + self._rows("d", "r2", None, key) + self._rows("e", "r3", None, key)
+            self.assertEqual(self._next(*bad, *sibling, *again), [(2, [("ok", "e")])])
+        self.assertEqual(self._next(*self._rows("a", None, "error: x"), *self._rows("b", None)), [(1, [("ok", "b")])])  # neither: each row is a reply
 
-    def test_a_row_written_twice_counts_once(self):
-        a, b, fail, ok = self._read("1", "a", id="r1"), self._read("2", "b", id="r2"), self._result("1", "error: gone"), self._result("2")
-        h = self._harvest([a, fail, b, ok, fail, b, self._read("3", "c", id="r3")])
-        self.assertEqual([(e["count"], [(n["result"], n["call"]) for n in e["next"]]) for e in h["errors"]], [(1, [("ok", "b"), ("no result", "c")])])
-
-    def test_an_odd_row_does_not_stop_the_harvest(self):
-        rows = self._calls([("Bash", {"command": "a"}, "error: x")], [("Bash", {"command": "b"}, None)])
-        for r in rows:
-            r["timestamp"] = "2026-12-20T09:00:00.000Z"
-        rows[3]["message"]["usage"] = {"input_tokens": 1}
-        rows[4]["message"]["content"][0]["content"] = [{"type": "text", "text": "ok"}]
-        rows.append({"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "human"}, "prompt": "p"}})
-        for path, odd in (((3, "message", "content", 0, "input"), "b"), ((3, "message", "usage"), "text"), ((3, "message", "usage", "input_tokens"), "text"),
-                          ((3, "requestId"), ["x"]), ((3, "timestamp"), "2026-12-20T09:00:00"), ((4, "message", "content", 0, "content", 0, "text"), None),
-                          ((5, "attachment", "origin"), "text")):
-            spoiled = json.loads(json.dumps(rows))
-            at = spoiled
-            for k in path[:-1]:
-                at = at[k]
-            at[path[-1]] = odd
-            with self.subTest(path=path):
-                h = self._harvest(spoiled)
-                self.assertEqual(h["errors"][0]["next"], [{"result": "ok", "call": '{"input": "b"}' if odd == "b" else "b"}])
-                ewu.render(h)
+    def test_odd_rows_do_not_stop_the_harvest_and_one_written_twice_counts_once(self):
+        bad, ok = self._rows("a", "r1", "error: x"), self._rows("b", "r2")
+        self.assertEqual(self._next(*bad, *ok, bad[1], ok[0], self._rows("c", "r3")[0]), [(1, [("ok", "b"), ("no result", "c")])])
+        good = json.dumps([*bad, *ok, {"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "human"}, "prompt": "p"}}])
+        for was, odd in (('{"file_path": "b"}', '"b"'), ('{"input_tokens": 1}', '"x"'), ('"input_tokens": 1', '"input_tokens": "x"'), ('"requestId": null', '"requestId": ["x"]'),
+                         (".000Z", ""), ('"text": "fine"', '"text": null'), ('{"kind": "human"}', '"x"')):
+            self.assertIn(was, good)
+            self.assertEqual(self._next(*json.loads(good.replace(was, odd, 1))), [(1, [("ok", '{"input": "b"}' if odd == '"b"' else "b")])], odd)
 
     def test_errors_past_the_cap_are_counted(self):
         errs = lambda n: [[("Bash", {"command": f"run {c}"}, f"error: {c}")] for c in "abcdefghijkl"[:n]]  # noqa: E731
