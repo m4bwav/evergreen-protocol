@@ -565,26 +565,32 @@ def notify_state_path() -> Path:
     return home() / "notify.json"
 
 
+def history_ok(st) -> bool:
+    """The shape of publish.json (`history`) and notify.json (`log`): a list of records, and the last one."""
+    return isinstance(st, dict) and all(isinstance(st.get(k) or [], list) for k in ("history", "log")) and isinstance(st.get("last") or {}, dict)
+
+
+def load_history(p: Path, empty: dict) -> dict:
+    try:
+        return eg.read_store(p, empty, history_ok)
+    except (OSError, ValueError) as e:  # a reader says so and leaves the file to the next record
+        print(f"[evergreen] {p} cannot be read: {e}", file=sys.stderr)
+        return empty
+
+
 def load_notify_state() -> dict:
-    p = notify_state_path()
-    if p.exists():
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {"last": None, "log": []}
+    return load_history(notify_state_path(), {"last": None, "log": []})
 
 
 def record_send(bundle_dir: Path, content_hash: str, transport: str, status: str, subject: str, detail: str = "") -> None:
-    st = load_notify_state()
     entry = {"date": datetime.now().strftime("%Y-%m-%dT%H:%M"), "bundle_id": bundle_dir.name, "content_hash": content_hash,
              "transport": transport, "status": status, "subject": subject, "detail": detail[:300]}
-    st.setdefault("log", []).append(entry)
-    st["log"] = st["log"][-100:]
-    if status == "sent":
-        st["last"] = entry
-    notify_state_path().parent.mkdir(parents=True, exist_ok=True)
-    notify_state_path().write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+
+    def add(st: dict) -> None:
+        st["log"] = ((st.get("log") or []) + [entry])[-100:]
+        if status == "sent":
+            st["last"] = entry
+    eg.update_store(notify_state_path(), {"last": None, "log": []}, history_ok, add)
     try:
         (bundle_dir / "STATUS").write_text(f"{status} via {transport} {entry['date']}\n{detail}\n", encoding="utf-8")
     except Exception:
@@ -1507,14 +1513,11 @@ def merge(source: Path, trunk: Path | None = None, dry_run: bool = False, use_gi
     if not dry_run:
         rec = {"date": datetime.now().strftime("%Y-%m-%dT%H:%M"), "bundle": report["bundle"], "from_env": manifest.get("env"),
                "applied": len(report["applied"]), "union": len(report["union"]), "conflicts": len(report["conflicts"])}
-        mp = home() / "merges.json"
-        try:
-            log = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else []
-        except Exception:
-            log = []
-        log.append(rec)
-        mp.parent.mkdir(parents=True, exist_ok=True)
-        mp.write_text(json.dumps(log[-200:], indent=2) + "\n", encoding="utf-8")
+
+        def add(log: list) -> None:
+            log.append(rec)
+            del log[:-200]
+        eg.update_store(home() / "merges.json", [], lambda d: isinstance(d, list), add)
         if not report["conflicts"] and trunk.resolve() == eg.plugin_root().resolve():
             take_baseline(note=f"after merge of {report['bundle']}", pack_id=(load_baseline() or {}).get("pack_id"))
             report["notes"].append("baseline advanced")
@@ -1746,29 +1749,14 @@ def publish_state_path() -> Path:
 
 
 def record_publish(entry: dict) -> None:
-    p = publish_state_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    st = {}
-    if p.exists():
-        try:
-            st = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            st = {}
-    hist = st.get("history") or []
-    hist.append(entry)
-    st["history"] = hist[-50:]
-    st["last"] = entry
-    p.write_text(json.dumps(st, indent=2), encoding="utf-8")
+    def add(st: dict) -> None:
+        st["history"] = ((st.get("history") or []) + [entry])[-50:]
+        st["last"] = entry
+    eg.update_store(publish_state_path(), {}, history_ok, add)
 
 
 def load_publish_state() -> dict:
-    p = publish_state_path()
-    if p.exists():
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {}
+    return load_history(publish_state_path(), {})
 
 
 PORCELAIN_RE = re.compile(r"^([ MTADRCU?!]{1,2}) (.+)$")
@@ -1816,7 +1804,9 @@ def contribute_gate(unattended: bool) -> str | None:
         return None
     if v == "no":
         return "" if unattended else "contribution is off on this install (`evergreen.py contribute yes` to allow pull requests); updates still arrive with `pull`"
-    return "" if unattended else "not decided on this install: " + eg.CONTRIBUTE_QUESTION
+    if v == "unknown":
+        return "" if unattended else "nothing sent: the contribution choice cannot be read right now; try again"
+    return "" if unattended else f"not decided on this install{eg.lost_answer()}: " + eg.CONTRIBUTE_QUESTION
 
 
 def publish(if_changed: bool = False, dry_run: bool = False, from_hook: bool = False, message: str | None = None,
@@ -2080,7 +2070,7 @@ def cmd_where(a):
     g = w["git"]
     print(f"git     {'repo on ' + str(g['branch']) + (' (dirty)' if g['dirty'] else ' (clean)') if g['repo'] else 'not a repo'}")
     c = w.get("contribute")
-    print(f"contribute {c}" if c else "contribute not decided (ask the user; `evergreen.py contribute yes|no`)")
+    print(f"contribute {c}" if c else f"contribute not decided{eg.lost_answer()} (ask the user; `evergreen.py contribute yes|no`)")
     u = w["update"]
     if u.get("repo"):
         print(f"update  transport={u['transport']} remote={u.get('remote')} trunk={u.get('trunk_branch')} role={u.get('role')}"

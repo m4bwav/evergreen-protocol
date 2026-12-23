@@ -26,6 +26,7 @@ EVERGREEN_HOME/
   packs/               a copy of every archive the trunk built (the base a bundle merge may need)
   publish.json         git route: every publish (date, env, sha, push or branch, PR)
   notify.json, notify.log, merges.json   email send log, detached-run log (both routes), bundle merge log
+  <name>.json.damaged-<time>   a registry, publish, notify or merges file that did not parse, kept when a new one was started
 ```
 
 A configured store on a drive the machine does not have (the shipped config names the trunk's) falls back to `~/.evergreen` with one note.
