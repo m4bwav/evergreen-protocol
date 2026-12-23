@@ -1,5 +1,45 @@
 # Changelog: evergreen
 
+## 1.24.0 (2026-12-23)
+
+### C-20261223-1 · 2026-12-23 · lint names an entry whose heading lost its ID or ends in a name
+because: an older script that put an entry above another one had cut nine headings down to ` · date · title`, and nothing said so: search, numbering and the duplicate check look for the ID. Other entries carry a name where the number belongs (`C-20261119-a`), with the same effect.
+files: scripts/evergreen.py (heading_problems, lint, DEF_RE, ENTRY_ID_RE), scripts/test_evergreen.py (test_lint_names_an_entry_no_tool_can_find), protocol/TESTING.md (section 4), skills/evergreen-test/SKILL.md (Step 4)
+`lint` names the file and line of an entry whose heading has a date and a title but no ID, and of one whose ID ends in a name. Text in code fences and comments is left alone. Two lessons of one day with a name for a number no longer count as one ID given twice.
+`tests.failing` is for models the unit supports: a case that fails only on a smaller one goes into the run's entry, so that sessions do not start with a signal nobody will act on.
+verified: one new test, which fails on the old code; over 173 units the check named 17 entries in 5 of them and no false one.
+
+### C-20261222-20 · 2026-12-22 · PORTABILITY.md: a row for Antigravity
+because: the Antigravity research entry of the same date; the table listed Gemini CLI, which Antigravity replaced for most accounts on 2026-06-18.
+files: protocol/PORTABILITY.md (Per-environment notes)
+The row says where Antigravity's App, CLI and IDE read instructions, skills and hooks, that `export` already writes the folder they read, and which size limits cut a skill there.
+
+### C-20261222-19 · 2026-12-22 · A damaged state file is kept, never saved over
+because: `registry.json`, `publish.json`, `notify.json` and `merges.json` were read as empty when they could not be read or parsed, and saved with one new entry over the old ones. The unit list, the contribution choice and the histories were gone without a word, also when the file was whole and only locked for a moment.
+files: scripts/evergreen.py (read_store, set_aside, replace_file, update_store, load_registry, contribute_setting, lost_answer, register), scripts/evergreen_sync.py (load_history, record_send, record_publish, merge, contribute_gate), protocol/PORTABILITY.md, scripts/test_evergreen.py (DamagedStore)
+A file that does not parse, or holds another kind of data, moves to `<name>.damaged-<time>` beside it before a new one is saved, with one line on stderr (`notify.log` in a detached run). A file that cannot be read right now stays as it is, and the command says what it did not save. All four are written through a temporary file and a rename.
+A contribution choice that was lost counts as no choice: nothing is sent, and the question says which file the earlier answer may be in. While the registry is locked nothing is sent and nobody is asked. A publish or merge history of the wrong kind no longer raises after the push or merge is done.
+verified: made-up files, cut off, of the wrong type and locked, before and after; the new tests fail on the old code; full suite.
+
+### C-20261222-18 · 2026-12-22 · tested --target refuses a run with fewer cases or unnamed failures
+because: harvest of https://github.com/ashishpatel26/Enterprise-Agent-Harness-Project-Template (MIT), whose eval baseline gate also passes when a case is deleted or skipped.
+files: scripts/evergreen.py (suite_shortfall, cmd_tested), scripts/test_evergreen.py (test_tested_target_refuses_a_run_it_cannot_compare), protocol/TESTING.md (section 5, step 6), skills/evergreen-tune/SKILL.md (re-run step)
+The gate compares the failing ids of two runs, so a case that was deleted, skipped or left out looked repaired: after a run of 10 cases with one failing, a run of 3 cases with --target was accepted and recorded. Four refusals, exit 3 with the state unchanged: FEWER CASES (fewer than the last recorded run), NO CASES (a first run of nothing), UNNAMED FAILURES (more failures than ids) and COUNTS DISAGREE (more ids than failures: --failed 0 --failing a used to drop the id and accept). A grown suite still passes; runs without --target are recorded as before.
+verified: self-test OK, one new test; the 10 to 3 case run is refused and was accepted before.
+
+### C-20261222-17 · 2026-12-22 · wrapup: an error names the later call that worked
+because: harvest of ashishpatel26/Self-Evolving-AI-Agent-Harness (no licence, idea only, code written fresh). It turns a failed call followed by a working one into an example of the right first call. The wrap-up listed the failure and '(retried)', so the agent had to dig the fix out of the transcript.
+files: scripts/evergreen_wrapup.py (worked_after, same_job, describe_retry), scripts/test_evergreen.py, skills/evergreen-wrapup/SKILL.md
+Each E line now ends with `worked: <call>` when a later call of the same tool did the same job within 8 calls: the command for a shell, the changed arguments for any other tool, or 'the same call, later' when something in between fixed it. A call sent in the same batch as the failure is not a retry. `(retried)` now means that the same job was tried again, passing or not; it used to mean only that the next call used the same tool.
+A call counts only when every difference is one the error asks for: a name it says is missing, a flag or variable it names, a port or limit it complains about, folders added to or dropped from a path that was not there. Another folder, another value or a narrower run is another job. The identical call passing later wins over a changed one. In doubt the line stays silent, so no `worked:` does not mean nothing worked.
+verified: 3 new tests. Fresh set, answers written before this matcher (by the builder, so it shares the builder's view): 9 retries found, 1 missed, 0 wrong, silent on the other 10. Five sets used while tuning (two independent checkers', an earlier one of the builder's, public SWE-agent trajectories): 50 found, 13 missed, 0 wrong.
+
+### C-20261222-16 · 2026-12-22 · The A/B and the probe no longer load the person's own CLAUDE.md through the folders above the run
+because: harvest of https://github.com/ashishpatel26/harness-eval (no licence stated, so the idea only): its author found that a private config folder does not isolate a Claude Code run, since instructions are also read from every folder above the run. The same leak was here: L-027 had put it down to `--setting-sources`
+files: scripts/evergreen_ab.py (ancestor_excludes, isolation_args, probe, one_run, run_ab), scripts/evergreen_worth.py (--blind help), scripts/test_evergreen.py (three tests, one of them live), protocol/TESTING.md (section 6), LEARNINGS-ARCHIVE.md (L-027 corrected)
+On Windows the temp folder lies inside the home folder, so Claude Code found the person's CLAUDE.md and `.claude/rules` while walking up from the run folder and loaded them as project files in every `worth --ab` and `worth --probe` run. Any CLAUDE.md up there also stopped a case's own AGENTS.md from loading. Both arms now pass those files in `claudeMdExcludes`; what the case ships still loads. Results recorded before this were measured with the person's instructions present, so topping up an older result folder prints a note to run both arms again.
+verified: with a local stub in place of the API and a made-up home, the request sent by each arm held 4 of the home's 5 instruction markers before and 0 after, and the case's AGENTS.md was missing before and present after, also when the temp folder is reached through a junction. `EVERGREEN_LIVE_TESTS=1 python scripts/test_evergreen.py Worth.test_live_only_the_cases_own_instructions_reach_the_model` repeats the check against the installed Claude Code, without a login or a model.
+
 ## 1.23.1 (2026-12-22)
 
 ### C-20261222-15 · 2026-12-22 · Lint names a kind of case that no tool reads
@@ -278,7 +318,6 @@ because: a harvest of the anthropics/skills claude-api eval-audit method, sectio
 files: scripts/evergreen_worth.py (noise_floor, power_report, render_power, --power, --min-delta), scripts/test_evergreen.py (Worth.test_power_floor_matches_ab_margin_and_names_runs_needed), skills/evergreen-worth/SKILL.md (Step 3), plugin.json, .claude-plugin/plugin.json.
 `evergreen.py worth <skill> --power [--runs R] [--min-delta 10]` counts the value cases, reads the baseline pass rate from prior results, and prints the floor (the same formula as the post-hoc margin: max(2*sqrt(2p(1-p)/(n*R)), 1/(n*R))), headroom (1 - baseline), min-delta and `can detect` or `cannot detect` with the cheapest lever: runs per arm needed, else cases needed, else a graded score, else dropping cases that never discriminate. `--strict` exits 1 on cannot detect. Version 1.8.0 (1.7.0 is claimed by the open stall PR; a version-line conflict there takes the higher number).
 
-### C-YYYYMMDD-n · date · one-line summary`, then `because:`, `files:`, and what changed. Cite section headings, not line numbers.
 ### C-20261204-2 · 2026-12-04 · evergreen-test: a judged case's reference never comes from the model under test
 because: a harvest of anthropics/skills (claude-api shared/evals/build-eval.md, Step 1; Apache-2.0, idea only, text written fresh): gold taken from a model under comparison makes reference-match grading reward imitation of that model. Our outcome cases give the judge a `reference`, and the agent writing the suite is usually the same model family the suite runs.
 files: skills/evergreen-test/SKILL.md (Step 1, Outcome).
@@ -307,8 +346,6 @@ files: scripts/evergreen_wrapup.py (P and L sections, gate_reason, wrapup-gate),
 because: R-20261201-1, R-20261201-2, R-20261201-3, R-20261201-4.
 files: RESEARCH.md (Current understanding; Contested or moving; Search plan; Findings log), protocol/PORTABILITY.md (AGENTS.md bullet).
 PORTABILITY names the `claude-md-and-agents-md` setting as an alternative to the `@AGENTS.md` import; research notes MCP-hosted skills, PreSkillShellCommand, plugin optionalDependencies/engines, Anthropic's memory measurements and SkillBuffBench.
-
-### C-YYYYMMDD-n · date · one-line summary`, then `because:`, `files:`, and what changed. Cite section headings, not line numbers.
 
 ### C-20261128-3 · 2026-11-28 · `drift --watch`: scope codemap drift to the paths a map describes
 because: a harvest of essaymaster (repo-resident papers that track drift per watched path list) showed whole-repo counts mark a map stale on churn it never covers; measured on this repo's last 60 commits, 173 commits counted whole-repo against 56 under `scripts/`.

@@ -118,8 +118,10 @@ TIER_ORDER = ["live", "fast", "moderate", "slow", "glacial"]  # fastest -> slowe
 RULE = {"major_div": 2.0, "change_div": 1.5, "quiet_mul": 1.25, "late_max": 2.0}
 JITTER = 0.15
 BUDGETS = {"main": 200, "main_hard": 500, "learnings": 200, "codemap": 150, "understanding": 60, "tests": 150}
-ID_RE = re.compile(r"(?<![\w.:-])(R-\d{8}-\d+|C-\d{8}-\d+|T-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,})\b")  # `other-unit:L-003` is a qualified cross-unit reference, not checked here
-DEF_RE = re.compile(r"^#{2,6}\s*(R-\d{8}-\d+|C-\d{8}-\d+|T-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,})\b", re.M)
+ID_RE = re.compile(r"(?<![\w.:-])(R-\d{8}-\d+|C-\d{8}-\d+|T-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,}(?!\d|-[A-Za-z]))\b")  # `other-unit:L-003` is a qualified cross-unit reference, not checked here
+DEF_RE = re.compile(r"^#{2,6}\s*(R-\d{8}-\d+|C-\d{8}-\d+|T-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,}(?!\d|-[A-Za-z]))\b", re.M)
+LOST_ID_RE = re.compile(r"^(?:#{2,6})?\s*·\s*\d{4}-\d{2}-\d{2}\s*·\s*(.*)$")
+NAMED_ID_RE = re.compile(r"^#{2,6}\s*(([RCL]-\d{8})-[A-Za-z][\w-]*)")
 COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 PACK_EXCLUDE = {".git", "__pycache__", ".DS_Store", "node_modules", ".pytest_cache"}
 TESTED_KINDS = ("skill", "plugin")  # kinds that carry a test suite (TESTS.md + evals/evals.json + a `tests` block)
@@ -1706,8 +1708,28 @@ def lint(d: Path, st: dict) -> list[str]:
             notes.append(f"{fp.parent.name}/{fp.name}: empty fragment")
         elif n > 1:
             notes.append(f"{fp.parent.name}/{fp.name}: {n} entries in one fragment; write one fragment per entry")
+    for key in LOG_DEFAULTS:
+        p = files.get(key)
+        if p and p.exists():
+            notes += heading_problems(p.name, p.read_text(encoding="utf-8", errors="replace"))
     notes += related_problems(d, unit_markdown(d))
     return notes
+
+
+def heading_problems(name: str, txt: str) -> list[str]:
+    """Entries that search, numbering and the duplicate check pass over: the heading lost its ID (an edit that put an entry
+    above it took the ID along), or the ID ends in a name where those tools read a number (a test run may carry a letter: T-20261103-2b)."""
+    out, fence = [], False
+    for i, ln in enumerate(COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), txt).splitlines(), 1):
+        if re.match(r"^\s*(```|~~~)", ln):
+            fence = not fence
+        elif fence:
+            continue
+        elif m := LOST_ID_RE.match(ln):
+            out.append(f"{name}:{i}: an entry without its ID: '{m.group(1)[:60]}' (`git log -S` on the title finds the old heading)")
+        elif m := NAMED_ID_RE.match(ln):
+            out.append(f"{name}:{i}: {m.group(1)} ends in a name, so search and the duplicate check pass over it; give it a number ({m.group(2)}-n)")
+    return out
 
 
 def learning_entries(txt: str) -> list[tuple[str, str, bool]]:
@@ -1864,7 +1886,7 @@ SEARCH_STOP = frozenset("a an and are as at be but by can do does for from had h
                         "why will with not no".split())
 CODE_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[._:/\\-][a-z0-9]+)+")
 WORD_TOKEN_RE = re.compile(r"[a-z0-9]+")
-ENTRY_ID_RE = re.compile(r"^(R-\d{8}-\d+|C-\d{8}-\d+|T-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,})\b")
+ENTRY_ID_RE = re.compile(r"^(R-\d{8}-\d+|C-\d{8}-\d+|T-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,}(?!\d|-[A-Za-z]))\b")
 LIST_ENTRY_RE = re.compile(r"^[-*]\s+(?:\*\*)?(?:\d{4}-\d{2}-\d{2}\s+(?:·\s*)?)?" + ENTRY_ID_RE.pattern[1:])
 
 

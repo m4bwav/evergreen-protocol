@@ -1109,6 +1109,23 @@ class Scaffold(unittest.TestCase):
                       encoding="utf-8")
         self.assertTrue(any("C-20261011-1 was inserted inside the Entry shape template line" in p for p in eg.check_links(d, st)))
 
+    def test_lint_names_an_entry_no_tool_can_find(self):
+        txt = ("# Changelog\n\nEntry shape: `### C-YYYYMMDD-n · date · one line`\n\n### C-20261120-1 · 2026-11-20 · new\n- because: x\n\n"
+               " · 2026-11-19 · older entry\n- because: y\n\n### · 2026-11-18 · oldest\n\n### C-20261117-a · 2026-11-17 · lettered\n\n"
+               "```\n · 2026-11-16 · an example\n```\n<!--\n### C-20261115-b · 2026-11-15 · a comment\n-->\n- 2026-11-14 · a dated list line\n")
+        notes = eg.heading_problems("CHANGELOG.md", txt)
+        self.assertEqual([n.split(": ")[0] for n in notes], ["CHANGELOG.md:8", "CHANGELOG.md:11", "CHANGELOG.md:13"], notes)
+        self.assertIn("older entry", notes[0]); self.assertIn("(C-20261117-n)", notes[2])
+        d = Path(self.tmp.name) / "lost"
+        eg.main(["init", str(d), "--name", "lost", "--topic", "t", "--standalone", "--last-checked", "2026-09-01"])
+        _, st = eg.load_state(d)
+        self.assertFalse([n for n in eg.lint(d, st) if "without its ID" in n or "ends in a name" in n])
+        lp = d / "LEARNINGS.md"
+        entry = "### L-20260927-{n} · 2026-09-27 · x\n- Trigger: a\n- Hypothesis: b\n- Rule: c\n\n"
+        lp.write_text(lp.read_text(encoding="utf-8") + entry.format(n="reef") + entry.format(n="kelp"), encoding="utf-8")
+        self.assertEqual([p for p in eg.check_links(d, st) if "defined" in p and "times" in p], [])  # two names, not one ID twice
+        self.assertEqual(len([n for n in eg.lint(d, st) if "ends in a name" in n]), 2)
+
     def test_dated_learning_ids_are_one_id_each(self):
         d = Path(self.tmp.name) / "datedl"
         eg.main(["init", str(d), "--name", "datedl", "--topic", "t", "--standalone", "--last-checked", "2026-09-01"])
