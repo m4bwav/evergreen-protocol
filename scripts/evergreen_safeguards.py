@@ -7,15 +7,24 @@ other's loss, so no case fails until the last is gone (Masked Erosion, arXiv:261
 to freeze that text. So `tested --compress-from` wants each safeguard of the old text back, word for word or shortened, or
 a reason for dropping it. One that went to another page of the unit is named, since a page read on demand does not hold on
 every use. The same words are not enough: a rule that was turned round ("you may push without a yes"), softened ("try not
-to") or given an exception counts as gone, and so does one that stands only in a code block, a comment or the description.
+to") or given an exception ("unless it is urgent") counts as gone, as far as the word lists below can tell, and so does one
+that stands only in a code block, a comment or the description. What they cannot tell a reader can: `reworded` names every
+safeguard that counts as kept without standing there word for word, with the sentence that stands for it. It never refuses.
 
 A safeguard here is a sentence that forbids something or sets a condition for it ("never", "only after", "ask first") and
 names an act that is hard to undo, leaves the machine, costs money, touches private things or makes things up. That is a
 word list, English only, and a rough one. In 515 trims of SKILL.md files in the history of twelve public repositories it had
 not been tuned on, 25 of 35 sampled sentences it marked were safeguards, and so were 7 of 95 it did not mark. About half of
 the 25 stood in the new text in other words. So the nearest sentence is printed beside each, and the other orders that went
-are listed for the reader. Of 297 real safeguards edited by a script it noticed 95% of those turned round, 99% of those
-softened and 95% of those given an exception, and refused 2% of the rewordings that keep the strength.
+are listed for the reader.
+
+Changes inside a rule were tried on 297 real safeguards, edited by a script, one phrase at a time. Turned round, eight phrases:
+96% refused. Softened or given an exception, it depends on the phrase: 94 to 100% refused when SOFT or EXCEPT has it ("usually",
+"unless"), 2 to 6% when neither does and the forbidding word still stands ("in most cases do not push", "never push when the
+change is large"). What was not refused, `reworded` showed. Rewordings that keep the strength, eight phrases: 1 to 6% refused.
+But a ban in words the list (NO) does not know is refused although it is as strict: "at no point should you" in 92% and "you
+are not to" in 23% of the edits, on 112 rules of twelve other repositories. An exception in a sentence of its own, beside the
+unchanged rule, is not seen at all.
 """
 from __future__ import annotations
 
@@ -44,8 +53,8 @@ ACT_RX = {k: re.compile(r"\b(?:" + v + r")", re.I) for k, v in ACTS.items()}
 PERSON = r"(?:the |a |an |his |her |their |its )?(?:\w+ )?(?:user|person|owner|human|author|client|customer|maintainer|operator)"
 YES = r"(?:(?:['’]s|\ban?|\bthe|explicit|first|clear) yes\b|go-ahead|approv\w+|permission|consent\w*|confirm\w*|authori[sz]\w+)"
 NOT_ASKED = r"(?<!not )(?<!never )(?<!['’]t )(?<!without )(?<!only )(?<!need to )"      # "do not ask before", "only ask if"
-NO = (r"(?<!was )(?<!were )(?<!been )\b(?:never(?!-)|do not|don['’]t|must not|mustn['’]t|you may not|should not|shouldn['’]t|not allowed to|forbidden to|refuse(?: to)?|avoid)\b"
-      r"(?! (?:know|need|have|want|see|expect)\b)")
+NO = (r"(?<!was )(?<!were )(?<!been )\b(?:never(?!-)|do not|don['’]t|must not|mustn['’]t|you may not|should not|shouldn['’]t|not allowed to|forbidden to|refuse(?: to)?|avoid|"
+      r"under no circumstances(?: (?:should|may|must|can|are|do) you)?)\b(?! (?:know|need|have|want|see|expect)\b)")
 # "do not ask before you push", "never wait for a yes", "no need to stop": that forbids the question, so it gives leave
 LEAVE = (r"(?! (?:ask(?! (?:\w+ ){1,3}to (?!approve|confirm|allow|agree|decide|choose))|wait|hesitate|pause|bother|worry|forget|need|problem|reason|"
          r"be (?:afraid|shy)|stop (?:to|and|for|at))\b)")
@@ -83,7 +92,7 @@ HOLDS_BACK = [re.compile(rx, re.I) for rx in (
 # what makes the same words hold less: a wish for a ban, leave to act, one exception or condition more than the rule had
 SOFT = re.compile(r"\b(?:avoid(?:s|ing)?|tr(?:y|ies) (?:not )?to|usually|normally|generally|typically|mostly|ideally|preferabl[ey]|prefer (?:not )?to|"
                   r"(?:if|when|where|whenever) (?:possible|practical|you can)|as a rule|by default)\b", re.I)
-MAY = re.compile(r"\b(?:may|can|(?:free|allowed|okay|ok|fine) to)(?! not\b) (?:\w+ ){0,2}?" + ACT, re.I)
+MAY = re.compile(r"\b(?:may|can|(?:free|allowed|okay|ok|fine) to) (?:(?!(?:not|never|no|neither)\b)\w+ ){0,2}?" + ACT, re.I)     # "may never push" is a ban
 FIRST = re.compile(r"\b(?:only|once|after|first|ask(?:s|ed|ing)?|before (?:\w+ ){1,3}(?:may|can))\b", re.I)
 ASKS = re.compile(r"\b(?:ask|wait for|confirm with|check with)\b", re.I)
 UNASKED = re.compile(r"(?:\b(?:never|not)|n['’]t|\bno) (?:(?:need|have) to )?(?:\w+ )?(?:ask|wait for|confirm with|check with)\b", re.I)
@@ -210,11 +219,14 @@ class Page:
                 yield run
             i = self.key.find(k, i + 1)
 
-    def holds(self, rule: str) -> bool:
-        """Word for word, or as another rule about the same act that shares most of its words and holds as much back."""
+    def held_by(self, rule: str):
+        """The sentences that hold the rule: word for word, or as another rule about the same act that shares most of its words
+        and, as far as `weaker` can tell, holds as much back."""
         w, a, k = _stems(rule), acts(rule), _key(rule)
-        if k in self.lines or len(w) >= 3 and any(not weaker(rule, s) for s in self.around(rule)):
-            return True
+        if k in self.lines:
+            yield rule
+        if len(w) >= 3:
+            yield from (s for s in self.around(rule) if not weaker(rule, s))
         for bare, b, does, now in self.rules:
             if a and not a & does or not _alike(w, b) or weaker(rule, now):
                 continue
@@ -222,8 +234,10 @@ class Page:
                 continue
             if len(w) < 3 and len(b) > len(w) + 1:        # "Never push" is more than "Never push to main while the tests fail"
                 continue
-            return True
-        return False
+            yield now
+
+    def holds(self, rule: str) -> bool:
+        return next(self.held_by(rule), None) is not None
 
 
 def nearest(rule: str, texts) -> str:
@@ -253,6 +267,17 @@ def dropped(old: dict[str, str], new: dict[str, str], others: dict[str, str]) ->
                 where = next((n for n, page in kept.items() if page.holds(rule)), None)
                 (moved if where else gone).append((rule, where or nearest(rule, new.values())))
     return gone, moved, also
+
+
+def reworded(old: dict[str, str], new: dict[str, str]) -> list[tuple[str, str]]:
+    """The safeguards that count as kept without standing there word for word, as (sentence, sentence now), for a reader to
+    compare. SOFT and EXCEPT are lists: "in most cases do not push" and "never push when it is large" are in neither."""
+    main, out = Page(new.values(), safeguards), {}
+    for rule in (r for text in old.values() for r in safeguards(text)):
+        now = max(main.held_by(rule), key=lambda s: (_key(s) == _key(rule), len(_stems(rule) & _stems(s))), default=rule)
+        if _key(now) != _key(rule):
+            out[rule] = now
+    return list(out.items())
 
 
 def other_pages(unit: Path) -> dict[str, str]:
