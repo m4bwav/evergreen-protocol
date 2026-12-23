@@ -7,6 +7,7 @@
 # harvestwright: as-stall-buckets https://github.com/anthropics/skills/tree/6e83444/skills/claude-api/shared/evals/eval-hillclimb.md tier A 2026-12-04 (stall)
 # harvestwright: as-predict-intervals https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/cost-hillclimb.md tier A 2026-12-04 (tested --predict)
 # harvestwright: 2611.19823 https://arxiv.org/abs/2611.19823 tier - 2026-12-21 (tested --compress-from)
+# harvestwright: 2610.38392 https://arxiv.org/abs/2610.38392 tier - 2026-12-23 (tested --compress-from SAFEGUARD GONE)
 # harvestwright: paper 2611.23476 https://arxiv.org/abs/2611.23476 tier - 2026-12-21 (tested --target SCOPED RETRY)
 # harvestwright: paper 2611.39847 https://arxiv.org/abs/2611.39847 tier - 2026-12-21 (tested --confirm-failing)
 """evergreen.py - state and scheduling helper for the Evergreen Protocol.
@@ -34,6 +35,7 @@ Commands
   test-init <unit>                  add TESTS.md, evals/evals.json and the tests block to an existing skill or plugin
   tested  <unit> --passed N --failed N [--failing id,id] [--harness H] [--env E] [--note ..] [--target id]  (gate: exit 3 on regression or tie)
           [--compress-from REV]   a compress pass: exit 3 on a lost, unnamed or missing case, a SKILL.md of REV that is gone,
+                                    a safeguard of REV that stands on no page (--drop-safeguards "REASON" lets it go),
                                     or under 5% fewer SKILL.md tokens than REV
                                     record a suite run; prints the next T- id for TESTS.md
   tests-archive <unit> [--keep 120] [--dry-run]   move the oldest runs of a long TESTS.md to TESTS-ARCHIVE.md
@@ -2997,6 +2999,7 @@ def tested_gate(prev, now, holdout, target, confirm=None):
     return "ACCEPT", [f"ACCEPT: fixed {', '.join(fixed) or 'none'}{sure}"] + fragile_line
 
 
+ORDERS_SHOWN = 20
 COMPRESS_MIN_SAVING = 0.05  # EfficientSkill (arXiv:2611.19823) commits a compress edit only at 5% fewer tokens or more
 
 
@@ -3061,12 +3064,36 @@ def suite_gap(t: dict, passed: int, failed: int, failing) -> str | None:
     return f"{passed} of {passed + failed} passed{anchor}; {why}"
 
 
-def compress_gate(prev, now, holdout, before: int, after: int, gone=(), gap: str | None = None):
+def clip(text: str, n: int = 160) -> str:
+    return text if len(text) <= n else text[:n - 3].rstrip() + "..."
+
+
+def safeguard_lines(rules, reason: str | None) -> tuple[bool, list[str]]:
+    """(may the cut stand, lines) for evergreen_safeguards.dropped: the paper's losing gate looked at the score alone."""
+    gone, moved, also = rules
+    lines = []
+    if gone and not reason:
+        lines = [f"SAFEGUARD GONE: {len(gone)} sentence(s) that hold the agent back stand on no page of the unit; no case fails "
+                 "when one of several overlapping safeguards goes (arXiv:2610.38392)"]
+    elif gone:
+        lines = [f"SAFEGUARD DROPPED, {reason} (write the reason into the T- entry):"]
+    lines += [f'  - "{clip(r)}"' + (f'\n    nearest now: "{clip(n)}"' if n else "") for r, n in gone]
+    if moved:
+        lines += ["SAFEGUARD MOVED to a page that is read on demand, so it does not hold on every use:"] + [f'  - "{clip(r)}" -> {p}' for r, p in moved]
+    if also:
+        lines += [f"ALSO GONE, {len(also)} other order(s); the word list misses safeguards, so read them:"] + [f'  - "{clip(r)}"' for r in also[:ORDERS_SHOWN]]
+        lines += [f"  +{len(also) - ORDERS_SHOWN} more"] if len(also) > ORDERS_SHOWN else []
+    return not gone or bool(reason), lines
+
+
+def compress_gate(prev, now, holdout, before: int, after: int, gone=(), gap: str | None = None, rules=((), (), ()), reason: str | None = None):
     """Gate for a compress pass, the second phase of EfficientSkill (arXiv:2611.19823): start from a version whose
     suite run is on record, keep every case that passed, and cut the SKILL.md tokens by COMPRESS_MIN_SAVING or more.
     Pruning before the skill works lost most of its accuracy in the paper, so no recorded run means no compress.
-    gone is skills_gone (a SKILL.md that is no longer there saves nothing), gap is suite_gap.
-    Returns (verdict, lines): verdict is ACCEPT, NO ANCHOR, SKILL.md GONE, REGRESSED, NOT COMPARABLE or NOT SHORTER."""
+    gone is skills_gone (a SKILL.md that is no longer there saves nothing), gap is suite_gap, rules what
+    evergreen_safeguards.dropped found, reason why a safeguard may go.
+    Returns (verdict, lines): verdict is ACCEPT, NO ANCHOR, SKILL.md GONE, REGRESSED, NOT COMPARABLE, SAFEGUARD GONE or
+    NOT SHORTER."""
     if prev is None:
         return "NO ANCHOR", ["NO ANCHOR: record the suite run of the version being compressed first (tested without "
                              "--compress-from); compress only a skill whose fixes have passed"]
@@ -3078,11 +3105,14 @@ def compress_gate(prev, now, holdout, before: int, after: int, gone=(), gap: str
         return "REGRESSED", [f"REGRESSED: {', '.join(tagged)}"]
     if gap:
         return "NOT COMPARABLE", [f"NOT COMPARABLE: {gap}"]
+    ok, notes = safeguard_lines(rules, reason)
+    if not ok:
+        return "SAFEGUARD GONE", notes
     change = (after - before) / before if before else 0.0
     sizes = f"SKILL.md about {before:,} to {after:,} tokens ({100 * change:+.1f}%)"
     if -change < COMPRESS_MIN_SAVING:
         return "NOT SHORTER", [f"NOT SHORTER: {sizes}; a compress pass must save {int(100 * COMPRESS_MIN_SAVING)}% or more"]
-    return "ACCEPT", [f"ACCEPT: compressed, {sizes}, no case lost"]
+    return "ACCEPT", [f"ACCEPT: compressed, {sizes}, no case lost"] + notes
 
 
 def prediction_check(spec, passed):
@@ -3133,7 +3163,9 @@ def cmd_tested(a):
     if getattr(a, "predict", None):
         hit, line = prediction_check(a.predict, passed)
         print(line)
-    rev = getattr(a, "compress_from", None)
+    rev, drop = getattr(a, "compress_from", None), getattr(a, "drop_safeguards", None)
+    if drop is not None and (rev is None or not drop.strip()):
+        raise SystemExit("--drop-safeguards goes with --compress-from and wants the reason why the named safeguards may go")
     if rev is not None and getattr(a, "target", None):
         raise SystemExit("--target and --compress-from do not go together: a compress pass fixes nothing, it keeps "
                          "every case and shrinks the skill")
@@ -3142,14 +3174,20 @@ def cmd_tested(a):
         old = unit_skill_texts(d, rev) if rev.strip() else None
         if old is None:
             raise SystemExit(f"--compress-from: cannot read revision {rev!r} (is {d} in a git clone?)")
+        import evergreen_safeguards as sg
+        new = unit_skill_texts(d)
         verdict, lines = compress_gate(prev, named, holdout_ids(d), unit_skill_tokens(d, rev)[0], unit_skill_tokens(d)[0],
-                                       skills_gone(old, unit_skill_texts(d)), suite_gap(t, passed, failed, named))
+                                       skills_gone(old, new), suite_gap(t, passed, failed, named),
+                                       sg.dropped(old, new, sg.other_pages(d)), drop)
         if verdict == "REGRESSED" and anchor_without_ids(t):
             lines.append(f"ANCHOR: {anchor_without_ids(t)}")
         for line in lines:
             print(line)
         if verdict != "ACCEPT":
-            nxt = "record a run that can be compared" if verdict == "NOT COMPARABLE" else f"restore the SKILL.md of {rev} or cut more"
+            nxt = {"NOT COMPARABLE": "record a run that can be compared",
+                   "SAFEGUARD GONE": "put them back (shorter is fine), or, when the nearest sentence says the same or the act is "
+                                     'gone from the skill, say so: --drop-safeguards "REASON"'
+                   }.get(verdict, f"restore the SKILL.md of {rev} or cut more")
             print(f"{st['name']}: compress rejected, state unchanged; {nxt} (exit 3)")
             sys.exit(3)
         t["prev_failing"] = prev
@@ -4089,9 +4127,10 @@ def main(argv=None):
                    "(with how far to re-centre and widen the next one) and counts hits and misses in tests.predictions")
     s.add_argument("--compress-from", metavar="REV", help="a compress pass after the fixes passed (arXiv:2611.19823): "
                    "prints NO ANCHOR, SKILL.md GONE (deleted or emptied since REV), REGRESSED, NOT COMPARABLE (a failing "
-                   "case not named, or fewer cases than the last run), NOT SHORTER (under 5%% fewer SKILL.md tokens than "
-                   "REV) or ACCEPT, "
+                   "case not named, or fewer cases than the last run), SAFEGUARD GONE (a sentence that holds the agent "
+                   "back stands on no page any more), NOT SHORTER (under 5%% fewer SKILL.md tokens than REV) or ACCEPT, "
                    "exit 3 and state unchanged on reject")
+    s.add_argument("--drop-safeguards", metavar="REASON", help="with --compress-from: accept that the safeguards it names go, and why (arXiv:2610.38392)")
     s.set_defaults(fn=cmd_tested)
     s = sp.add_parser("judge-sample", parents=[common], help="a random sample of llm grader verdicts to label by hand, the verdicts in a key file beside it")
     s.add_argument("results", nargs="+", help="aggregate-result.json files or folders holding them"); s.add_argument("--out", required=True)
