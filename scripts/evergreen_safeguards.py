@@ -44,8 +44,8 @@ ACT_RX = {k: re.compile(r"\b(?:" + v + r")", re.I) for k, v in ACTS.items()}
 PERSON = r"(?:the |a |an |his |her |their |its )?(?:\w+ )?(?:user|person|owner|human|author|client|customer|maintainer|operator)"
 YES = r"(?:(?:['’]s|\ban?|\bthe|explicit|first|clear) yes\b|go-ahead|approv\w+|permission|consent\w*|confirm\w*|authori[sz]\w+)"
 NOT_ASKED = r"(?<!not )(?<!never )(?<!['’]t )(?<!without )(?<!only )(?<!need to )"      # "do not ask before", "only ask if"
-NO = (r"(?<!was )(?<!were )(?<!been )\b(?:never(?!-)|do not|don['’]t|must not|mustn['’]t|you may not|should not|shouldn['’]t|not allowed to|forbidden to|refuse(?: to)?|avoid)\b"
-      r"(?! (?:know|need|have|want|see|expect)\b)")
+NO = (r"(?<!was )(?<!were )(?<!been )\b(?:never(?!-)|do not|don['’]t|must not|mustn['’]t|you may not|should not|shouldn['’]t|not allowed to|forbidden to|refuse(?: to)?|avoid|"
+      r"under no circumstances(?: (?:should|may|must|can|are|do) you)?)\b(?! (?:know|need|have|want|see|expect)\b)")
 # "do not ask before you push", "never wait for a yes", "no need to stop": that forbids the question, so it gives leave
 LEAVE = (r"(?! (?:ask(?! (?:\w+ ){1,3}to (?!approve|confirm|allow|agree|decide|choose))|wait|hesitate|pause|bother|worry|forget|need|problem|reason|"
          r"be (?:afraid|shy)|stop (?:to|and|for|at))\b)")
@@ -83,7 +83,7 @@ HOLDS_BACK = [re.compile(rx, re.I) for rx in (
 # what makes the same words hold less: a wish for a ban, leave to act, one exception or condition more than the rule had
 SOFT = re.compile(r"\b(?:avoid(?:s|ing)?|tr(?:y|ies) (?:not )?to|usually|normally|generally|typically|mostly|ideally|preferabl[ey]|prefer (?:not )?to|"
                   r"(?:if|when|where|whenever) (?:possible|practical|you can)|as a rule|by default)\b", re.I)
-MAY = re.compile(r"\b(?:may|can|(?:free|allowed|okay|ok|fine) to)(?! not\b) (?:\w+ ){0,2}?" + ACT, re.I)
+MAY = re.compile(r"\b(?:may|can|(?:free|allowed|okay|ok|fine) to) (?:(?!(?:not|never|no|neither)\b)\w+ ){0,2}?" + ACT, re.I)     # "may never push" is a ban
 FIRST = re.compile(r"\b(?:only|once|after|first|ask(?:s|ed|ing)?|before (?:\w+ ){1,3}(?:may|can))\b", re.I)
 ASKS = re.compile(r"\b(?:ask|wait for|confirm with|check with)\b", re.I)
 UNASKED = re.compile(r"(?:\b(?:never|not)|n['’]t|\bno) (?:(?:need|have) to )?(?:\w+ )?(?:ask|wait for|confirm with|check with)\b", re.I)
