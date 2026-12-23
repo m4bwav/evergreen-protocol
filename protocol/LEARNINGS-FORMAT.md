@@ -20,7 +20,7 @@ Fields:
 - Trigger: what actually happened, with dates or counts. This is what makes the entry deletable later: if the trigger can no longer happen, the rule can go.
 - Hypothesis: why it happened. A wrong hypothesis is fine; it is still the reasoning lineage.
 - Rule: the instruction, in the imperative, as short as it can be while still preventing the trigger.
-- Evidence: change IDs, research IDs, commits, or file sections. "Confirmed" dates when the rule was seen to work.
+- Evidence: change IDs, research IDs, commits, or file sections. "Confirmed" dates when the rule was seen to work. A lesson about what a tool does names the tool's version: an update can end it, and nobody sees that from the rule alone.
 - Scope: `global`, `env:<name>`, `repo:<slug>`, or `skill` (this unit). Learnings with scope `global` or `env:` usually belong in the profile, not here; see routing in PROTOCOL.md §5.
 - Status: `active`, `promoted` (folded into the main file; add `promoted: C-...`), `retired` (moved to the archive with a reason). Counters: `helpful` increments when following the rule visibly prevented the trigger; `harmful` increments when following it caused a problem or cost. `last_confirmed` is the last date either happened.
 
