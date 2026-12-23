@@ -11,8 +11,8 @@ wrap-up turns into durable improvements, each with an ID the agent cites while i
   C  corrections   user turns after the first that read as a correction, a restated rule, or a preference,
                   and every message typed mid-turn (queued while the agent worked)
   D  denials       tool calls the user or a permission rule refused (a preference, or a route to avoid)
-  E  errors        failed tool calls grouped by tool and first line, with how often, and the next calls of the same tool in
-                  order, each ok or failed; which of them was the fix, if any, is for the reader to judge
+  E  errors        failed tool calls grouped by tool and first line, with how often, and the next calls of the same
+                  tool after the last one, in order, each ok or failed; whether one was the fix is for the reader to judge
   R  repeats       shell command shapes run three or more times (script or alias candidates), exact repeats twice
   T  token sinks   the largest tool results (a filter, a narrower read or a script would have cost less)
   W  waste         when the tokenwright plugin is installed: its `tw.py score` sinks (whole reads, repeat reads,
