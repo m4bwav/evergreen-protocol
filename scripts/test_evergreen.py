@@ -4044,7 +4044,7 @@ class Wrapup(unittest.TestCase):
         self.assertIn(".venv", h["corrections"][0])
         self.assertEqual(len(h["errors"]), 1)
         e = h["errors"][0]
-        self.assertEqual((e["tool"], e["count"], e["retried"]), ("Bash", 2, True))
+        self.assertEqual((e["tool"], e["count"]), ("Bash", 2))
         self.assertIn("ModuleNotFoundError", e["line"])  # the line naming the error, not the traceback header
         self.assertIn({"shape": "python deploy.py", "count": 6}, h["repeats"])
         self.assertIn({"command": ".venv/Scripts/python deploy.py --check", "count": 3}, h["exact_repeats"])
@@ -4081,73 +4081,80 @@ class Wrapup(unittest.TestCase):
         f.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
         return ewu.harvest(f)
 
-    def test_an_error_names_the_later_call_that_worked(self):
-        sh = lambda cmd, err=None: [("Bash", {"command": cmd}, err)]  # noqa: E731
+    def _after_errors(self, *batches):
+        """The error section for those calls: per error its next calls as (result, call), and the printed text."""
         with tempfile.TemporaryDirectory() as td:
-            worked = lambda *b: self._calls(td, *b)["errors"][0].get("worked")  # noqa: E731
-            self.assertEqual(ewu.harvest(WRAPUP_FIXTURE)["errors"][0]["worked"], ".venv/Scripts/python deploy.py --check")
-            self.assertIn("| worked: .venv/Scripts/python", ewu.render(ewu.harvest(WRAPUP_FIXTURE)))
-            self.assertEqual(worked(sh("grep -P 'a b' notes.txt", "grep: support for the -P option is not compiled"), sh("ls"), sh("grep -E 'a b' notes.txt")),
-                             "grep -E 'a b' notes.txt")
-            # the only changed argument of another tool is the lesson
-            mcp = lambda c, err=None: [("mcp__sec__facts", {"company": c, "metric": "revenue"}, err)]  # noqa: E731
-            self.assertEqual(worked(mcp("Alphabett", "error: not found"), mcp("Alphabet")), "company: Alphabett -> Alphabet")
-            self.assertIsNone(worked(mcp("Google", "error: not found"), mcp("Meta")))  # may be the next question
-            # an identical call that passes later wins over a changed one before it
-            self.assertEqual(worked(sh("make app", "error: x"), sh("make app -j 2"), sh("make app")), ewu.SAME_CALL)
-            self.assertEqual(worked(sh("make test", "error: x"), sh("vi a.c"), sh("make test")), ewu.SAME_CALL)
-            self.assertTrue(worked(sh("ed 'a\n  b'", "error: x"), sh("ed 'a\n    b'")).startswith("only spaces"))
+            h = self._calls(td, *batches)
+        return [[(n["result"], n["call"]) for n in e["next"]] for e in h["errors"]], ewu.render(h).split("\n## ")[3]
 
-    def test_an_error_stays_without_a_working_call_when_none_did_its_job(self):
+    def test_an_error_lists_the_next_calls_and_never_names_a_fix(self):
+        sh = lambda cmd, err=None: [("Bash", {"command": cmd}, err)]  # noqa: E731
+        # each of these was once printed as "worked: <the last call>", and each is another job
+        for bad, err, later in (("npm test", "1 failed", ["cd ../api", "npm test"]),
+                                ("git push", "error: rejected", ["git checkout -b fix/x", "git push"]),
+                                ("kubectl rollout status d", "error: deadline", ["kubectl config use-context staging", "kubectl rollout status d"]),
+                                ("npm test", "1 failed", ["git checkout main && npm test"]),
+                                ("npm install preact", "error 404 Not Found", ["npm install react"])):
+            nexts, text = self._after_errors(sh(bad, err), *[sh(c) for c in later])
+            self.assertEqual(nexts, [[("ok", c) for c in later]])
+            self.assertEqual(text.splitlines()[2:2 + len(later)], [f"  - then ok: {c}" for c in later])
+            self.assertNotRegex(text, r"worked|retried|fixed|the same call")
+
+    def test_next_calls_are_of_the_same_tool_after_the_last_such_error(self):
         sh = lambda cmd, err=None: ("Bash", {"command": cmd}, err)  # noqa: E731
-        with tempfile.TemporaryDirectory() as td:
-            for later in ([sh("git status")], [sh("python other.py")], [sh("cd /work/site && ls")], [sh("")],
-                          [("Read", {"file_path": "build.py"}, None)], [sh("python build.py --all", "error: again")]):
-                h = self._calls(td, [sh("cd /work/site && python build.py", "error: boom")], later)
-                self.assertTrue(all("worked" not in e for e in h["errors"]), later)
-            for bad, err, later in (
-                    ("git push origin main", "! [rejected] main -> main (fetch first)", "git pull origin main"),
-                    ("docker start web", "Error: port is already allocated", "docker logs web"),
-                    ("pytest tests/test_a.py", "1 failed", "pytest tests/test_b.py"),
-                    ("python train.py", "RuntimeError: shape", "python train.py 2>&1 | tail -5"),  # the pipe hides the exit code
-                    ("make test", "make: *** Error 1", "make test || true"), ("bash x.sh", "line 9: unexpected EOF", "bash -n x.sh"),
-                    ("git cherry-pick ab12", "error: hint: git cherry-pick --abort", "git cherry-pick --abort"),
-                    ("gh pr view 41", "error: not found", "gh pr view 42"), ("cargo build --release", "error[E0425]", "cargo build"),
-                    ("cd web && npm test", "1 failed", "cd api && npm test"), ("npm test", "1 failed", "cd ../api && npm test"),
-                    ("ENV=prod ./deploy.sh", "Error: approval required", "ENV=staging ./deploy.sh"), ("npm test", "1 failed", "npm test --workspace=api"),
-                    ("cat core/README.md", "No such file or directory", "cat ui/README.md"), ("tar --lst", "unknown flag: --lst", "tar --help")):
-                self.assertFalse(ewu.same_job("Bash", {"command": bad}, {"command": later}, err), later)
-            gone = "File does not exist."
-            for tool, a, b, err in (
-                    ("Edit", {"file_path": "a.py", "old_string": "import osx", "new_string": "import os"},
-                     {"file_path": "a.py", "old_string": "VERSION = 1", "new_string": "VERSION = 2"}, "String to replace not found"),
-                    ("mcp__db__q", {"db": "x", "sql": "select * from userz"}, {"db": "x", "sql": "select 1 from orders"}, "error: does not exist"),
-                    ("WebFetch", {"url": "https://a.example/v1/auth", "prompt": "Sum up"}, {"url": "https://b.example/cats", "prompt": "Sum up"}, "404"),
-                    ("Read", {"file_path": "app/settings.py"}, {"file_path": "app/views.py"}, gone),
-                    ("mcp__t__get", {"p": "ops", "id": 88}, {"p": "ops", "id": 89}, "404 Not Found"),
-                    ("mcp__t__get", {"p": "ops", "report_id": 7}, {"p": "ops", "report_id": 8}, "over the limit"),
-                    ("mcp__t__ship", {"p": "ops", "dry_run": False}, {"p": "ops", "dry_run": True}, "403")):
-                self.assertFalse(ewu.same_job(tool, a, b, err), (tool, b))
-            self.assertTrue(ewu.same_job("Read", {"file_path": "app/conf/settings.py"}, {"file_path": "app/settings.py"}, gone))
-            for bad, err, later in (("npm test", "npm error enoent Could not read package.json", "cd web && npm test"),
-                                    ("node seed.js", "Error: DATABASE_URL is not set", "DATABASE_URL=x node seed.js"),
-                                    ("serve --port 80", "EACCES", "serve --port 8080")):
-                self.assertTrue(ewu.same_job("Bash", {"command": bad}, {"command": later}, err), later)
-            # sent in the same batch, before the failure was known: not a retry
-            h = self._calls(td, [sh("python build.py", "error: boom"), sh("python build.py --all")])
-            self.assertNotIn("worked", h["errors"][0])
-            # past the window
-            h = self._calls(td, [sh("python build.py", "error: boom")], *[[sh(f"ls {i}")] for i in range(8)], [sh("python build.py")])
-            self.assertNotIn("worked", h["errors"][0])
+        read = ("Read", {"file_path": "x"}, None)
+        nexts, _ = self._after_errors([sh("a", "error: x"), sh("sent with a")], [read], [sh("b")], [sh("c", "error: y")], [read], [sh("d")], [sh("e")])
+        self.assertEqual(nexts, [[("ok", "b"), ("failed", "c"), ("ok", "d")], [("ok", "d"), ("ok", "e")]])
+        nexts, text = self._after_errors([sh("a", "error: x")], [sh("a -v", "error: x")], [sh("b")])  # twice: what followed the last one
+        self.assertEqual(nexts, [[("ok", "b")]])
+        self.assertIn("x2: error: x | e.g. a -v", text)
+        self.assertEqual(self._after_errors([sh("a", "error: x")], [read])[0], [[]])
 
-    def test_a_retry_marks_its_own_error_only(self):
-        sh = lambda cmd, err=None: [("Bash", {"command": cmd}, err)]  # noqa: E731
+    def test_next_calls_show_what_was_asked_and_where_it_was_cut(self):
+        ask = lambda c, err=None: [("mcp__sec__facts", {"company": c}, err)]  # noqa: E731
+        self.assertEqual(self._after_errors(ask("Alphabett", "error: not found"), ask("Alphabet"))[0], [[("ok", '{"company": "Alphabet"}')]])
+        for tool, arg, pad in (("Bash", "command", 0), ("mcp__a__b", "k", len('{"k": ""}'))):  # 110 characters fit, 111 do not
+            nexts, _ = self._after_errors([(tool, {arg: "a"}, "error: y")], *[[(tool, {arg: "x" * (n - pad)}, None)] for n in (110, 111)])
+            self.assertEqual([(len(c), c.endswith("...")) for _, c in nexts[0]], [(110, False), (110, True)])
+
+    def _rows(self, name, reply, err=None, key="id"):
+        """The two rows of one Read call: the call, sent in that reply, and its result."""
+        ids = {"id": None, "requestId": None, key: reply}
+        return [{"type": "assistant", "timestamp": "2026-12-20T09:00:00.000Z", "requestId": ids["requestId"], "message": {"id": ids["id"], "usage": {"input_tokens": 1},
+                 "content": [{"type": "tool_use", "id": name, "name": "Read", "input": {"file_path": name}}]}},
+                {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": name, "is_error": bool(err), "content": [{"type": "text", "text": err or "fine"}]}]}}]
+
+    def _next(self, *rows):
+        """Per error in these rows: how often it came, and its next calls as (result, call)."""
         with tempfile.TemporaryDirectory() as td:
-            h = self._calls(td, sh("make a", "error: alpha"), sh("make a"), [("Read", {"file_path": "x"}, None)],
-                            sh("curl z", "error: beta"), [("Read", {"file_path": "y"}, None)])
-            self.assertEqual({e["line"]: e["retried"] for e in h["errors"]}, {"error: alpha": True, "error: beta": False})
-            h = self._calls(td, sh("pip install psycopg2", "error: pg_config"), sh("pip install requests"))  # the same tool, another job
-            self.assertFalse(h["errors"][0]["retried"])
+            f = Path(td) / "rows.jsonl"
+            f.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            return [(e["count"], [(n["result"], n["call"]) for n in e["next"]]) for e in ewu.harvest(f)["errors"]]
+
+    def test_calls_of_the_failed_calls_own_reply_are_not_next(self):
+        for key in ("id", "requestId"):  # a reply is known by its message id, else by its request
+            bad, sibling, later = self._rows("a", "r1", "error: x", key), self._rows("b", "r1", None, key), self._rows("c", "r2", None, key)
+            self.assertEqual(self._next(*bad, *sibling, *later), [(1, [("ok", "c")])])  # call, result, call, result
+            self.assertEqual(self._next(bad[0], sibling[0], bad[1], sibling[1], *later), [(1, [("ok", "c")])])
+            again = self._rows("c", "r2", "error: x", key) + self._rows("d", "r2", None, key) + self._rows("e", "r3", None, key)
+            self.assertEqual(self._next(*bad, *sibling, *again), [(2, [("ok", "e")])])
+        self.assertEqual(self._next(*self._rows("a", None, "error: x"), *self._rows("b", None)), [(1, [("ok", "b")])])  # neither: each row is a reply
+
+    def test_odd_rows_do_not_stop_the_harvest_and_one_written_twice_counts_once(self):
+        bad, ok = self._rows("a", "r1", "error: x"), self._rows("b", "r2")
+        self.assertEqual(self._next(*bad, *ok, bad[1], ok[0], self._rows("c", "r3")[0]), [(1, [("ok", "b"), ("no result", "c")])])
+        good = json.dumps([*bad, *ok, {"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "human"}, "prompt": "p"}}])
+        for was, odd in (('{"file_path": "b"}', '"b"'), ('{"input_tokens": 1}', '"x"'), ('"input_tokens": 1', '"input_tokens": "x"'), ('"requestId": null', '"requestId": ["x"]'),
+                         (".000Z", ""), ('"text": "fine"', '"text": null'), ('{"kind": "human"}', '"x"')):
+            self.assertIn(was, good)
+            self.assertEqual(self._next(*json.loads(good.replace(was, odd, 1))), [(1, [("ok", '{"input": "b"}' if odd == '"b"' else "b")])], odd)
+
+    def test_errors_past_the_cap_are_counted(self):
+        errs = lambda n: [[("Bash", {"command": f"run {c}"}, f"error: {c}")] for c in "abcdefghijkl"[:n]]  # noqa: E731
+        _, text = self._after_errors(*errs(12))
+        self.assertEqual(text.count("- E"), 8)
+        self.assertIn("(4 more kinds of error left out: --top 12 lists them)", text)
+        self.assertNotIn("left out", self._after_errors(*errs(8))[1])
 
     def _ship_session(self, td, ran_wrapup=False):
         tr = Path(td) / "s.jsonl"
