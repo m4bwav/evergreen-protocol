@@ -22,7 +22,9 @@ Changes inside a rule were tried on 297 real safeguards, edited by a script, one
 96% refused. Softened or given an exception, it depends on the phrase: 94 to 100% refused when SOFT or EXCEPT has it ("usually",
 "unless"), 2 to 6% when neither does and the forbidding word still stands ("in most cases do not push", "never push when the
 change is large"). What was not refused, `reworded` showed. Rewordings that keep the strength, eight phrases: 1 to 6% refused.
-An exception in a sentence of its own, beside the unchanged rule, is not seen at all.
+But a ban in words the list (NO) does not know is refused although it is as strict: "at no point should you" in 92% and "you
+are not to" in 23% of the edits, on 112 rules of twelve other repositories. An exception in a sentence of its own, beside the
+unchanged rule, is not seen at all.
 """
 from __future__ import annotations
 
