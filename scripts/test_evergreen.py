@@ -2568,6 +2568,86 @@ class Worth(unittest.TestCase):
         (d / "SKILL.md").write_text(text, encoding="utf-8")
         return d
 
+    def test_ab_excludes_instruction_files_above_the_run_folder_only(self):
+        # harvestwright: harness-eval https://github.com/ashishpatel26/harness-eval tier - 2026-12-22
+        import evergreen_ab as eab
+        home = self.t / "ho[me] (x)"
+        run = home / "Temp" / "run-1"
+        for f in (home / "CLAUDE.md", home / ".claude" / "CLAUDE.md", home / ".claude" / "rules" / "r.md",
+                  run / "CLAUDE.md", run / "AGENTS.md", run / ".claude" / "rules" / "own.md"):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x", encoding="utf-8")
+        got = [g for g in eab.ancestor_excludes(run) if "ho?me? ?x?" in g]
+        self.assertEqual({g.split("ho?me? ?x?/")[1] for g in got}, {"CLAUDE.md", ".claude/CLAUDE.md", ".claude/rules/**"})
+        args = eab.isolation_args(False, run)
+        self.assertEqual(args[:3], ["--setting-sources", "project", "--settings"])
+        self.assertEqual(json.loads(args[3]), {"claudeMdExcludes": eab.ancestor_excludes(run)})
+        self.assertEqual(eab.isolation_args(True, run), ["--bare"])
+        with unittest.mock.patch.object(eab, "ancestor_excludes", return_value=[]):
+            self.assertEqual(eab.isolation_args(False, run), ["--setting-sources", "project"])
+
+    def test_ab_append_warns_when_earlier_runs_were_isolated_another_way(self):
+        import evergreen_ab as eab
+        d = self.skill("s", "---\nname: s\ndescription: d\n---\nbody\n")
+        (d / "evals").mkdir()
+        (d / "evals" / "evals.json").write_text(json.dumps({"skill_name": "s", "evals": [
+            {"id": "action-1", "kind": "action", "prompt": "p", "expectations": ["regex on the answer: ok"]}]}), encoding="utf-8")
+        run = {"passed": True, "error": False, "ungradable": False, "skill_fired": True, "turns": 1, "durationSeconds": 1, "costUsd": 0.0}
+        out = self.t / "out"
+
+        def go():
+            buf = io.StringIO()
+            with unittest.mock.patch.object(eab, "one_run", return_value=run), contextlib.redirect_stdout(buf):
+                eab.run_ab(d, None, runs=1, out=str(out), append=True, arms=("with",))
+            return buf.getvalue()
+        go()
+        self.assertNotIn("isolated another way", go())
+        agg = json.loads((out / "aggregate-result.json").read_text(encoding="utf-8"))
+        agg["suite"]["isolation"] = "older"
+        (out / "aggregate-result.json").write_text(json.dumps(agg), encoding="utf-8")
+        self.assertIn("isolated another way (older)", go())
+
+    @unittest.skipUnless(os.environ.get("EVERGREEN_LIVE_TESTS"), "set EVERGREEN_LIVE_TESTS=1: starts the claude CLI against a local stub (no model, no login)")
+    def test_live_only_the_cases_own_instructions_reach_the_model(self):
+        """Read the request the installed Claude Code really sends: a stub answers it, a made-up home holds the bait."""
+        import http.server
+        import threading
+        import evergreen_ab as eab
+        bodies = []
+
+        class Stub(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                bodies.append(self.rfile.read(int(self.headers.get("content-length") or 0)).decode("utf-8", "replace"))
+                self.send_response(400)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"type":"error","error":{"type":"invalid_request_error","message":"stub"}}')
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        home = self.t / "ho[me] (x)"
+        run = home / "Temp" / "run-1"
+        for f, mark in ((home / "CLAUDE.md", "BAIT-A"), (home / ".claude" / "CLAUDE.md", "BAIT-B"),
+                        (home / ".claude" / "rules" / "r.md", "BAIT-C"), (run / "AGENTS.md", "CASE-OWN")):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(mark + "\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC", "CLAUDE")) or k == "CLAUDE_BIN"}
+        env.update(HOME=str(home), USERPROFILE=str(home), ANTHROPIC_API_KEY="stub",
+                   ANTHROPIC_BASE_URL=f"http://127.0.0.1:{srv.server_port}")
+        try:
+            with unittest.mock.patch.dict(os.environ, env, clear=True):
+                eab.run_claude("say hi", run, eab.isolation_args(False, run), timeout=120)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        sent = "\n".join(bodies)
+        self.assertIn("say hi", sent)
+        self.assertIn("CASE-OWN", sent)
+        self.assertNotIn("BAIT-", sent)
+
     def test_power_floor_matches_ab_margin_and_names_runs_needed(self):
         # harvestwright: as-noise-floor https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04
         self.assertAlmostEqual(ew.noise_floor(0.5, 15), max(2 * (2 * 0.25 / 15) ** 0.5, 1 / 15))
