@@ -1888,6 +1888,9 @@ SEARCH_STOP = frozenset("a an and are as at be but by can do does for from had h
                         "why will with not no".split())
 CODE_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[._:/\\-][a-z0-9]+)+")
 WORD_TOKEN_RE = re.compile(r"[a-z0-9]+")
+# C#, F#, C++ (C++17 too): the sign is the name. Without it one letter is left, and one letter is dropped as noise.
+# harvestwright: sickn33-agentic-awesome-skills https://github.com/sickn33/agentic-awesome-skills tier - 2026-12-23
+SIGN_NAME_RE = re.compile(r"(?<![^\W_])[a-z](?:\+\+|#)(?![^\W\d_]|[+#])")
 ENTRY_ID_RE = re.compile(r"^(R-\d{8}-\d+|C-\d{8}-\d+|T-\d{8}-\d+|L-\d{8}-\d+|L-\d{3,}(?!\d|-[A-Za-z]))\b")
 LIST_ENTRY_RE = re.compile(r"^[-*]\s+(?:\*\*)?(?:\d{4}-\d{2}-\d{2}\s+(?:·\s*)?)?" + ENTRY_ID_RE.pattern[1:])
 
@@ -1917,9 +1920,9 @@ def stem(w: str, min_stem: int = 3) -> str:
 
 def search_tokens(text: str) -> list[str]:
     """Lowercase alphanumeric words (stop words dropped, stemmed), plus code-like tokens kept whole
-    (`evergreen.py`, `verify_at_use`, `L-021`, `--use-time`), so a query for either form finds the entry."""
+    (`evergreen.py`, `verify_at_use`, `L-021`, `--use-time`, `C#`), so a query for either form finds the entry."""
     low = text.lower()
-    toks = [t for t in CODE_TOKEN_RE.findall(low)]
+    toks = CODE_TOKEN_RE.findall(low) + SIGN_NAME_RE.findall(low)
     toks += [stem(w) for w in WORD_TOKEN_RE.findall(low) if len(w) > 1 and w not in SEARCH_STOP]
     return toks
 

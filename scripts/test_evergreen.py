@@ -1449,6 +1449,8 @@ class Scaffold(unittest.TestCase):
         for t in ("evergreen.py", "claim", "use-time", "l-021", "verify_at_use", "verify"):
             self.assertIn(t, toks)
         self.assertNotIn("and", toks)
+        for text, want in (("C#", ["c#"]), ("(C++), F#.", ["c++", "f#"]), ("C++17", ["c++", "17"]), ("PR#12 x+y #3 C:", ["pr", "12"])):
+            self.assertEqual(eg.search_tokens(text), want, text)
         a = Path(self.tmp.name) / "alpha"
         b = Path(self.tmp.name) / "beta"
         for d, name in ((a, "alpha"), (b, "beta")):
