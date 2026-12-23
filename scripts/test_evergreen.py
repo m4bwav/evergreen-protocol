@@ -1556,6 +1556,39 @@ class Scaffold(unittest.TestCase):
         self.assertNotIn("Reference answer", j1)
         self.assertIn("Reference answer (a correct reply says this; its wording may differ):\n533, as part of", j2)
 
+    def test_tested_target_refuses_a_run_it_cannot_compare(self):
+        """A deleted, skipped or unnamed case leaves the failing list as short as a repaired one does."""
+        d = Path(self.tmp.name) / "short"
+        eg.main(["init", str(d), "--name", "short", "--topic", "t", "--tier", "moderate", "--standalone", "--last-checked", "2026-09-01"])
+        capture(["tested", str(d), "--passed", "8", "--failed", "2", "--failing", "c3,c4", "--no-notify"])
+        before = eg.load_state(d)[1]["tests"]
+
+        def gated(*argv):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    eg.main(["tested", str(d), *argv, "--target", "c3", "--no-notify"])
+                    return 0, buf.getvalue()
+                except SystemExit as e:
+                    return e.code, buf.getvalue()
+
+        for argv, line in ((("--passed", "8", "--failed", "0"), "FEWER CASES: 8 run, the last recorded run had 10"),
+                           (("--passed", "0", "--failed", "0"), "NO CASES"),
+                           (("--passed", "10", "--failed", "0", "--failing", "c3"), "COUNTS DISAGREE: --failing names 1 case(s) and --failed says 0"),
+                           (("--passed", "9", "--failed", "1", "--failing", "c3,c4"), "COUNTS DISAGREE: --failing names 2"),
+                           (("--passed", "7", "--failed", "3", "--failing", "c4"), "UNNAMED FAILURES: 3 failed and 1 named"),
+                           (("--passed", "8", "--failed", "2", "--failing", "c4,c4"), "UNNAMED FAILURES: 2 failed and 1 named")):
+            code, out = gated(*argv)
+            self.assertEqual((code, line in out), (3, True), out)
+            self.assertEqual(eg.load_state(d)[1]["tests"], before)
+        code, out = gated("--passed", "10", "--failed", "1", "--failing", "c4")   # a grown suite is comparable
+        self.assertEqual((code, "ACCEPT: fixed c3" in out), (0, True), out)
+        st = eg.load_state(d)[1]
+        st["tests"] = eg.new_tests_block()   # a first run has nothing to compare with, but it must have run something
+        eg.save_state(d, st)
+        self.assertEqual(gated("--passed", "0", "--failed", "0")[0], 3)
+        self.assertEqual(gated("--passed", "2", "--failed", "0")[0], 0)
+
     def test_tested_target_gates_regressions_and_ties(self):
         """arXiv:2610.35434: a tune edit is kept only when it fixes its target and breaks nothing, holdout included."""
         d = Path(self.tmp.name) / "gate"

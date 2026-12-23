@@ -2948,6 +2948,23 @@ def prediction_check(spec, passed):
                    f"prediction near {passed}, widen it by {off}, and say which assumption the miss broke")
 
 
+# harvestwright: enterprise-agent-harness-template https://github.com/ashishpatel26/Enterprise-Agent-Harness-Project-Template tier A 2026-12-22
+def suite_shortfall(t: dict, passed: int, failed: int, failing) -> str | None:
+    """Why a run cannot show that a tune edit broke nothing, or None when it can. The gate compares failing ids, so a
+    case that was deleted, skipped or left out of the run, or that failed without its id being given, looks like a pass."""
+    had, now, named = t.get("cases") or 0, passed + failed, len(set(failing))
+    if now < 1:
+        return "NO CASES: nothing was run"
+    if now < had:
+        return (f"FEWER CASES: {now} run, the last recorded run had {had}; run the whole suite (cases dropped on "
+                "purpose: undo the edit, record the smaller suite without --target, then gate the edit)")
+    if failed > named:
+        return f"UNNAMED FAILURES: {failed} failed and {named} named; give every failing id with --failing"
+    if failed < named:
+        return f"COUNTS DISAGREE: --failing names {named} case(s) and --failed says {failed}"
+    return None
+
+
 def cmd_tested(a):
     d, st = load_state(a.unit)
     if not tests_apply(st):
@@ -2989,6 +3006,10 @@ def cmd_tested(a):
         raise SystemExit("--confirm-failing goes with --target: it is the rerun of the target and the newly failing cases")
     confirm = None if confirm_raw is None else [x.strip() for x in confirm_raw.split(",") if x.strip()]
     if getattr(a, "target", None):
+        gap = suite_shortfall(t, passed, failed, [x.strip() for x in (a.failing or "").split(",") if x.strip()])
+        if gap:
+            print(f"{gap}\n{st['name']}: the run cannot be compared, state unchanged (exit 3)")
+            sys.exit(3)
         prev = list(t.get("failing") or []) if t.get("last_run") else None
         verdict, lines = tested_gate(prev, failing, holdout_ids(d), a.target, confirm)
         for line in lines:
