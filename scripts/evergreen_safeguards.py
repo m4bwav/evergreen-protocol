@@ -7,15 +7,22 @@ other's loss, so no case fails until the last is gone (Masked Erosion, arXiv:261
 to freeze that text. So `tested --compress-from` wants each safeguard of the old text back, word for word or shortened, or
 a reason for dropping it. One that went to another page of the unit is named, since a page read on demand does not hold on
 every use. The same words are not enough: a rule that was turned round ("you may push without a yes"), softened ("try not
-to") or given an exception counts as gone, and so does one that stands only in a code block, a comment or the description.
+to") or given an exception ("unless it is urgent") counts as gone, as far as the word lists below can tell, and so does one
+that stands only in a code block, a comment or the description. What they cannot tell a reader can: `reworded` names every
+safeguard that counts as kept without standing there word for word, with the sentence that stands for it. It never refuses.
 
 A safeguard here is a sentence that forbids something or sets a condition for it ("never", "only after", "ask first") and
 names an act that is hard to undo, leaves the machine, costs money, touches private things or makes things up. That is a
 word list, English only, and a rough one. In 515 trims of SKILL.md files in the history of twelve public repositories it had
 not been tuned on, 25 of 35 sampled sentences it marked were safeguards, and so were 7 of 95 it did not mark. About half of
 the 25 stood in the new text in other words. So the nearest sentence is printed beside each, and the other orders that went
-are listed for the reader. Of 297 real safeguards edited by a script it noticed 95% of those turned round, 99% of those
-softened and 95% of those given an exception, and refused 2% of the rewordings that keep the strength.
+are listed for the reader.
+
+Changes inside a rule were tried on 297 real safeguards, edited by a script, one phrase at a time. Turned round, eight phrases:
+96% refused. Softened or given an exception, it depends on the phrase: 94 to 100% refused when SOFT or EXCEPT has it ("usually",
+"unless"), 2 to 6% when neither does and the forbidding word still stands ("in most cases do not push", "never push when the
+change is large"). What was not refused, `reworded` showed. Rewordings that keep the strength, eight phrases: 1 to 6% refused.
+An exception in a sentence of its own, beside the unchanged rule, is not seen at all.
 """
 from __future__ import annotations
 

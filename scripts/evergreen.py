@@ -35,7 +35,7 @@ Commands
   test-init <unit>                  add TESTS.md, evals/evals.json and the tests block to an existing skill or plugin
   tested  <unit> --passed N --failed N [--failing id,id] [--harness H] [--env E] [--note ..] [--target id]  (gate: exit 3 on regression or tie)
           [--compress-from REV]   a compress pass: exit 3 on a lost, unnamed or missing case, a SKILL.md of REV that is gone,
-                                    a safeguard of REV that stands on no page or only weaker (--drop-safeguards "REASON" lets it go),
+                                    a safeguard of REV that stands on no page or only in words known to be weaker (--drop-safeguards "REASON" lets it go),
                                     or under 5% fewer SKILL.md tokens than REV
                                     record a suite run; prints the next T- id for TESTS.md
   tests-archive <unit> [--keep 120] [--dry-run]   move the oldest runs of a long TESTS.md to TESTS-ARCHIVE.md
