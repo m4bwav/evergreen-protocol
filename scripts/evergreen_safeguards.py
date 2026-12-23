@@ -210,11 +210,14 @@ class Page:
                 yield run
             i = self.key.find(k, i + 1)
 
-    def holds(self, rule: str) -> bool:
-        """Word for word, or as another rule about the same act that shares most of its words and holds as much back."""
+    def held_by(self, rule: str):
+        """The sentences that hold the rule: word for word, or as another rule about the same act that shares most of its words
+        and, as far as `weaker` can tell, holds as much back."""
         w, a, k = _stems(rule), acts(rule), _key(rule)
-        if k in self.lines or len(w) >= 3 and any(not weaker(rule, s) for s in self.around(rule)):
-            return True
+        if k in self.lines:
+            yield rule
+        if len(w) >= 3:
+            yield from (s for s in self.around(rule) if not weaker(rule, s))
         for bare, b, does, now in self.rules:
             if a and not a & does or not _alike(w, b) or weaker(rule, now):
                 continue
@@ -222,8 +225,10 @@ class Page:
                 continue
             if len(w) < 3 and len(b) > len(w) + 1:        # "Never push" is more than "Never push to main while the tests fail"
                 continue
-            return True
-        return False
+            yield now
+
+    def holds(self, rule: str) -> bool:
+        return next(self.held_by(rule), None) is not None
 
 
 def nearest(rule: str, texts) -> str:
@@ -253,6 +258,17 @@ def dropped(old: dict[str, str], new: dict[str, str], others: dict[str, str]) ->
                 where = next((n for n, page in kept.items() if page.holds(rule)), None)
                 (moved if where else gone).append((rule, where or nearest(rule, new.values())))
     return gone, moved, also
+
+
+def reworded(old: dict[str, str], new: dict[str, str]) -> list[tuple[str, str]]:
+    """The safeguards that count as kept without standing there word for word, as (sentence, sentence now), for a reader to
+    compare. SOFT and EXCEPT are lists: "in most cases do not push" and "never push when it is large" are in neither."""
+    main, out = Page(new.values(), safeguards), {}
+    for rule in (r for text in old.values() for r in safeguards(text)):
+        now = max(main.held_by(rule), key=lambda s: (_key(s) == _key(rule), len(_stems(rule) & _stems(s))), default=rule)
+        if _key(now) != _key(rule):
+            out[rule] = now
+    return list(out.items())
 
 
 def other_pages(unit: Path) -> dict[str, str]:

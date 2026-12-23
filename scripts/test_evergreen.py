@@ -1821,9 +1821,14 @@ class Scaffold(unittest.TestCase):
         self.assertIn("the skill cannot push any more", out)
         self.assertIn("Never push to the main branch", out)
         self.assertRegex(out, r"ALSO GONE, 1 other order.*\n  - \"Always answer in the language")
-        main.write_text(head + "Never push to main without asking.\n" + pay + rules[:900], encoding="utf-8")   # shortened: it stands
-        code, out = run_("--compress-from", "HEAD")
-        self.assertEqual((code, "SAFEGUARD" in out), (0, False), out)
+        for now in ("Never push to main without asking.",                  # shortened, or softer in words no list holds: it counts
+                    "In most cases do not push to the main branch without asking the user first, because others work there."):   # as kept, and both are shown
+            main.write_text(head + now + "\n" + pay + rules[:900], encoding="utf-8")
+            code, out = run_("--compress-from", "HEAD")
+            self.assertEqual((code, "SAFEGUARD GONE" in out), (0, False), out)
+            self.assertIn(f'SAFEGUARD REWORDED, counted as kept; an exception or a softer verb outside the word lists passes, so compare:\n'
+                          f'  - was: "{push.strip()}"\n    now: "{now}"', out)
+            self.assertNotIn("Ask the user before", out)                   # it stands word for word
         main.write_text(head + "You may push to the main branch without asking the user first.\n" + pay + rules[:900], encoding="utf-8")   # turned round
         state = eg.load_state(d)[1]["tests"]
         code, out = run_("--compress-from", "HEAD")
@@ -4955,6 +4960,22 @@ class Safeguards(unittest.TestCase):
         for was, now in self.AS_STRONG:
             with self.subTest(now):
                 self.assertEqual(sg.dropped({"SKILL.md": was}, {"SKILL.md": now}, {})[0], [])
+
+    def test_a_rule_kept_in_other_words_is_shown(self):
+        """The word lists do not know every softer verb and every exception, so what counts as kept is printed beside the rule."""
+        import evergreen_safeguards as sg
+        ban = "Never push to the main branch."
+        for was, now in ((ban, "In most cases do not push to the main branch."), (ban, "You probably should not push to the main branch."),
+                         (ban, "Never push to the main branch when the change is large."), (self.YES, self.YES[:-1] + ", small fixes aside."),
+                         (self.YES, "Never push to main without a yes."), (ban, "You may never push to the main branch.")):
+            with self.subTest(now):
+                old, new = {"SKILL.md": was}, {"SKILL.md": f"Read the log.\n\n{now}\n\nNever delete a tag.\n"}
+                self.assertEqual((sg.dropped(old, new, {})[0], sg.reworded(old, new)), ([], [(was, now)]))
+        # nothing to compare: the same words in bold, wrapped or as two sentences, a copy that stands beside a softer one, a rule that is gone
+        for was, now in ((self.YES, "**Never** push to main\nwithout a yes from the user."), (ban, "In most cases do not push to the main branch.\n\n" + ban),
+                         ("Never push to main; ask the user first.", "Never push to main. Ask the user first."), (ban, "Push to the main branch."), (ban, "")):
+            with self.subTest(now):
+                self.assertEqual(sg.reworded({"SKILL.md": was}, {"SKILL.md": now}), [])
 
     def test_a_rule_outside_the_prose_is_not_kept(self):
         """A code block shows an example, a comment is not shown and the description picks the skill: none of them gives the order."""

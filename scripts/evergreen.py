@@ -3068,8 +3068,9 @@ def clip(text: str, n: int = 160) -> str:
     return text if len(text) <= n else text[:n - 3].rstrip() + "..."
 
 
-def safeguard_lines(rules, reason: str | None) -> tuple[bool, list[str]]:
-    """(may the cut stand, lines) for evergreen_safeguards.dropped: the paper's losing gate looked at the score alone."""
+def safeguard_lines(rules, reason: str | None, reworded=()) -> tuple[bool, list[str]]:
+    """(may the cut stand, lines) for evergreen_safeguards.dropped: the paper's losing gate looked at the score alone.
+    reworded (evergreen_safeguards.reworded) never refuses; it is shown in full, since a cut could hide the very words."""
     import evergreen_safeguards as sg
     gone, moved, also = rules
     lines = []
@@ -3079,6 +3080,9 @@ def safeguard_lines(rules, reason: str | None) -> tuple[bool, list[str]]:
     elif gone:
         lines = [f"SAFEGUARD DROPPED, {reason} (write the reason into the T- entry):"]
     lines += [f'  - "{clip(r)}"' + (f'\n    {"weaker or turned round" if sg.changed(r, n) else "nearest"} now: "{clip(n)}"' if n else "") for r, n in gone]
+    if reworded:
+        lines += ["SAFEGUARD REWORDED, counted as kept; an exception or a softer verb outside the word lists passes, so compare:"]
+        lines += [f'  - was: "{r}"\n    now: "{n}"' for r, n in reworded]
     if moved:
         lines += ["SAFEGUARD MOVED to a page that is read on demand, so it does not hold on every use:"] + [f'  - "{clip(r)}" -> {p}' for r, p in moved]
     if also:
@@ -3087,12 +3091,13 @@ def safeguard_lines(rules, reason: str | None) -> tuple[bool, list[str]]:
     return not gone or bool(reason), lines
 
 
-def compress_gate(prev, now, holdout, before: int, after: int, gone=(), gap: str | None = None, rules=((), (), ()), reason: str | None = None):
+def compress_gate(prev, now, holdout, before: int, after: int, gone=(), gap: str | None = None, rules=((), (), ()), reason: str | None = None,
+                  reworded=()):
     """Gate for a compress pass, the second phase of EfficientSkill (arXiv:2611.19823): start from a version whose
     suite run is on record, keep every case that passed, and cut the SKILL.md tokens by COMPRESS_MIN_SAVING or more.
     Pruning before the skill works lost most of its accuracy in the paper, so no recorded run means no compress.
     gone is skills_gone (a SKILL.md that is no longer there saves nothing), gap is suite_gap, rules what
-    evergreen_safeguards.dropped found, reason why a safeguard may go.
+    evergreen_safeguards.dropped found, reason why a safeguard may go, reworded the ones kept in other words.
     Returns (verdict, lines): verdict is ACCEPT, NO ANCHOR, SKILL.md GONE, REGRESSED, NOT COMPARABLE, SAFEGUARD GONE or
     NOT SHORTER."""
     if prev is None:
@@ -3106,7 +3111,7 @@ def compress_gate(prev, now, holdout, before: int, after: int, gone=(), gap: str
         return "REGRESSED", [f"REGRESSED: {', '.join(tagged)}"]
     if gap:
         return "NOT COMPARABLE", [f"NOT COMPARABLE: {gap}"]
-    ok, notes = safeguard_lines(rules, reason)
+    ok, notes = safeguard_lines(rules, reason, reworded)
     if not ok:
         return "SAFEGUARD GONE", notes
     change = (after - before) / before if before else 0.0
@@ -3179,7 +3184,7 @@ def cmd_tested(a):
         new = unit_skill_texts(d)
         verdict, lines = compress_gate(prev, named, holdout_ids(d), unit_skill_tokens(d, rev)[0], unit_skill_tokens(d)[0],
                                        skills_gone(old, new), suite_gap(t, passed, failed, named),
-                                       sg.dropped(old, new, sg.other_pages(d)), drop)
+                                       sg.dropped(old, new, sg.other_pages(d)), drop, sg.reworded(old, new))
         if verdict == "REGRESSED" and anchor_without_ids(t):
             lines.append(f"ANCHOR: {anchor_without_ids(t)}")
         for line in lines:
