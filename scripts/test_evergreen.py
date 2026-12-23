@@ -3877,6 +3877,89 @@ class Wrapup(unittest.TestCase):
         self.assertEqual(h["tokens"]["turns"], 7)
         self.assertIn("C1:", ewu.render(h))
 
+    def _calls(self, td, *batches):
+        """A session of tool calls: each batch is sent at once, as (tool, input, error text or None) per call."""
+        lines, n = [{"type": "user", "message": {"content": "go"}}], 0
+        for batch in batches:
+            ids = [f"t{n + i}" for i in range(len(batch))]
+            n += len(batch)
+            lines.append({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": t, "name": tool, "input": inp} for t, (tool, inp, _) in zip(ids, batch)]}})
+            lines.append({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": t, "content": err or "ok", "is_error": err is not None}
+                for t, (_, _, err) in zip(ids, batch)]}})
+        f = Path(td) / "calls.jsonl"
+        f.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        return ewu.harvest(f)
+
+    def test_an_error_names_the_later_call_that_worked(self):
+        sh = lambda cmd, err=None: [("Bash", {"command": cmd}, err)]  # noqa: E731
+        with tempfile.TemporaryDirectory() as td:
+            worked = lambda *b: self._calls(td, *b)["errors"][0].get("worked")  # noqa: E731
+            self.assertEqual(ewu.harvest(WRAPUP_FIXTURE)["errors"][0]["worked"], ".venv/Scripts/python deploy.py --check")
+            self.assertIn("| worked: .venv/Scripts/python", ewu.render(ewu.harvest(WRAPUP_FIXTURE)))
+            self.assertEqual(worked(sh("grep -P 'a b' notes.txt", "grep: support for the -P option is not compiled"), sh("ls"), sh("grep -E 'a b' notes.txt")),
+                             "grep -E 'a b' notes.txt")
+            # the only changed argument of another tool is the lesson
+            mcp = lambda c, err=None: [("mcp__sec__facts", {"company": c, "metric": "revenue"}, err)]  # noqa: E731
+            self.assertEqual(worked(mcp("Alphabett", "error: not found"), mcp("Alphabet")), "company: Alphabett -> Alphabet")
+            self.assertIsNone(worked(mcp("Google", "error: not found"), mcp("Meta")))  # may be the next question
+            # an identical call that passes later wins over a changed one before it
+            self.assertEqual(worked(sh("make app", "error: x"), sh("make app -j 2"), sh("make app")), ewu.SAME_CALL)
+            self.assertEqual(worked(sh("make test", "error: x"), sh("vi a.c"), sh("make test")), ewu.SAME_CALL)
+            self.assertTrue(worked(sh("ed 'a\n  b'", "error: x"), sh("ed 'a\n    b'")).startswith("only spaces"))
+
+    def test_an_error_stays_without_a_working_call_when_none_did_its_job(self):
+        sh = lambda cmd, err=None: ("Bash", {"command": cmd}, err)  # noqa: E731
+        with tempfile.TemporaryDirectory() as td:
+            for later in ([sh("git status")], [sh("python other.py")], [sh("cd /work/site && ls")], [sh("")],
+                          [("Read", {"file_path": "build.py"}, None)], [sh("python build.py --all", "error: again")]):
+                h = self._calls(td, [sh("cd /work/site && python build.py", "error: boom")], later)
+                self.assertTrue(all("worked" not in e for e in h["errors"]), later)
+            for bad, err, later in (
+                    ("git push origin main", "! [rejected] main -> main (fetch first)", "git pull origin main"),
+                    ("docker start web", "Error: port is already allocated", "docker logs web"),
+                    ("pytest tests/test_a.py", "1 failed", "pytest tests/test_b.py"),
+                    ("python train.py", "RuntimeError: shape", "python train.py 2>&1 | tail -5"),  # the pipe hides the exit code
+                    ("make test", "make: *** Error 1", "make test || true"), ("bash x.sh", "line 9: unexpected EOF", "bash -n x.sh"),
+                    ("git cherry-pick ab12", "error: hint: git cherry-pick --abort", "git cherry-pick --abort"),
+                    ("gh pr view 41", "error: not found", "gh pr view 42"), ("cargo build --release", "error[E0425]", "cargo build"),
+                    ("cd web && npm test", "1 failed", "cd api && npm test"), ("npm test", "1 failed", "cd ../api && npm test"),
+                    ("ENV=prod ./deploy.sh", "Error: approval required", "ENV=staging ./deploy.sh"), ("npm test", "1 failed", "npm test --workspace=api"),
+                    ("cat core/README.md", "No such file or directory", "cat ui/README.md"), ("tar --lst", "unknown flag: --lst", "tar --help")):
+                self.assertFalse(ewu.same_job("Bash", {"command": bad}, {"command": later}, err), later)
+            gone = "File does not exist."
+            for tool, a, b, err in (
+                    ("Edit", {"file_path": "a.py", "old_string": "import osx", "new_string": "import os"},
+                     {"file_path": "a.py", "old_string": "VERSION = 1", "new_string": "VERSION = 2"}, "String to replace not found"),
+                    ("mcp__db__q", {"db": "x", "sql": "select * from userz"}, {"db": "x", "sql": "select 1 from orders"}, "error: does not exist"),
+                    ("WebFetch", {"url": "https://a.example/v1/auth", "prompt": "Sum up"}, {"url": "https://b.example/cats", "prompt": "Sum up"}, "404"),
+                    ("Read", {"file_path": "app/settings.py"}, {"file_path": "app/views.py"}, gone),
+                    ("mcp__t__get", {"p": "ops", "id": 88}, {"p": "ops", "id": 89}, "404 Not Found"),
+                    ("mcp__t__get", {"p": "ops", "report_id": 7}, {"p": "ops", "report_id": 8}, "over the limit"),
+                    ("mcp__t__ship", {"p": "ops", "dry_run": False}, {"p": "ops", "dry_run": True}, "403")):
+                self.assertFalse(ewu.same_job(tool, a, b, err), (tool, b))
+            self.assertTrue(ewu.same_job("Read", {"file_path": "app/conf/settings.py"}, {"file_path": "app/settings.py"}, gone))
+            for bad, err, later in (("npm test", "npm error enoent Could not read package.json", "cd web && npm test"),
+                                    ("node seed.js", "Error: DATABASE_URL is not set", "DATABASE_URL=x node seed.js"),
+                                    ("serve --port 80", "EACCES", "serve --port 8080")):
+                self.assertTrue(ewu.same_job("Bash", {"command": bad}, {"command": later}, err), later)
+            # sent in the same batch, before the failure was known: not a retry
+            h = self._calls(td, [sh("python build.py", "error: boom"), sh("python build.py --all")])
+            self.assertNotIn("worked", h["errors"][0])
+            # past the window
+            h = self._calls(td, [sh("python build.py", "error: boom")], *[[sh(f"ls {i}")] for i in range(8)], [sh("python build.py")])
+            self.assertNotIn("worked", h["errors"][0])
+
+    def test_a_retry_marks_its_own_error_only(self):
+        sh = lambda cmd, err=None: [("Bash", {"command": cmd}, err)]  # noqa: E731
+        with tempfile.TemporaryDirectory() as td:
+            h = self._calls(td, sh("make a", "error: alpha"), sh("make a"), [("Read", {"file_path": "x"}, None)],
+                            sh("curl z", "error: beta"), [("Read", {"file_path": "y"}, None)])
+            self.assertEqual({e["line"]: e["retried"] for e in h["errors"]}, {"error: alpha": True, "error: beta": False})
+            h = self._calls(td, sh("pip install psycopg2", "error: pg_config"), sh("pip install requests"))  # the same tool, another job
+            self.assertFalse(h["errors"][0]["retried"])
+
     def _ship_session(self, td, ran_wrapup=False):
         tr = Path(td) / "s.jsonl"
         lines = [

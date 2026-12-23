@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# harvestwright: ashishpatel26-self-evolving-harness https://github.com/ashishpatel26/Self-Evolving-AI-Agent-Harness tier - 2026-12-22 (the call that worked after an error)
 """evergreen_wrapup.py - harvest a finished work session for the wrap-up. The `wrapup` command of evergreen.py.
 
 The agent's memory of a long session is the weakest record of it: early turns are summarised away by compaction, and
@@ -10,7 +11,8 @@ wrap-up turns into durable improvements, each with an ID the agent cites while i
   C  corrections   user turns after the first that read as a correction, a restated rule, or a preference,
                   and every message typed mid-turn (queued while the agent worked)
   D  denials       tool calls the user or a permission rule refused (a preference, or a route to avoid)
-  E  errors        failed tool calls grouped by tool and first line, with how often and whether a retry followed
+  E  errors        failed tool calls grouped by tool and first line, with how often, whether the same job was tried again, and
+                  the later call that did the job (`worked:`), which is the rule to write down
   R  repeats       shell command shapes run three or more times (script or alias candidates), exact repeats twice
   T  token sinks   the largest tool results (a filter, a narrower read or a script would have cost less)
   W  waste         when the tokenwright plugin is installed: its `tw.py score` sinks (whole reads, repeat reads,
@@ -28,6 +30,7 @@ anywhere. Pure standard library.
 """
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import subprocess
@@ -207,7 +210,8 @@ def harvest(path: Path, top: int = 8) -> dict:
     errors: dict[tuple, dict] = {}
     results = []                          # (chars, tool, summary)
     slow = []
-    order = []                            # tool names in call order, with error flags, for retry detection
+    order = []                            # finished calls in order {name, input, sent, done, err, key}, for retry detection
+    step = 0                              # position in the transcript: a retry is sent after its error came back
     skills, slash, web, agents = Counter(), Counter(), [], []
     files, reads = set(), set()
     compactions, first_ts, last_ts, cwd = 0, None, None, None
@@ -242,7 +246,8 @@ def harvest(path: Path, top: int = 8) -> dict:
                     if not isinstance(c, dict) or c.get("type") != "tool_use":
                         continue
                     name, inp = str(c.get("name")), c.get("input") or {}
-                    uses[str(c.get("id"))] = {"name": name, "input": inp, "ts": ts}
+                    step += 1
+                    uses[str(c.get("id"))] = {"name": name, "input": inp, "ts": ts, "sent": step}
                     if name == "Skill" and inp.get("skill"):
                         skills[str(inp["skill"])] += 1
                     elif name in EDIT_TOOLS and (inp.get("file_path") or inp.get("notebook_path")):
@@ -280,7 +285,9 @@ def harvest(path: Path, top: int = 8) -> dict:
                         if u["ts"] and ts and (ts - u["ts"]).total_seconds() >= SLOW_SECONDS:
                             slow.append((int((ts - u["ts"]).total_seconds()), u["name"], summary))
                         is_err = bool(c.get("is_error"))
-                        order.append((u["name"], is_err))
+                        step += 1
+                        order.append({"name": u["name"], "input": u["input"] if isinstance(u["input"], dict) else {},
+                                      "sent": u.get("sent", step), "done": step, "err": is_err, "key": None, "error": text[:8000] if is_err else ""})
                         cmd = str(u["input"].get("command") or "")
                         if not is_err and u["name"] in SHELL_TOOLS and SHIP_RE.search(cmd):
                             ships.append(_norm_line(cmd, 140))
@@ -292,6 +299,7 @@ def harvest(path: Path, top: int = 8) -> dict:
                             k = (u["name"], _norm_line(text))
                             e = errors.setdefault(k, {"tool": u["name"], "line": k[1], "count": 0, "example": summary, "retried": False})
                             e["count"] += 1
+                            order[-1]["key"] = k
                     continue
                 if "<agent-message" in _text(content) or "[Subagent hand-back]" in _text(content):
                     lessons.extend(scan_lessons(_text(content)))  # a background agent's report (isMeta), not the user
@@ -309,12 +317,15 @@ def harvest(path: Path, top: int = 8) -> dict:
                 user_turns += 1
                 if user_turns > 1 and CORRECTION_RE.search(text):
                     corrections.append(re.sub(r"\s+", " ", text)[:220])
-    # a retry: the same tool called again right after its error
-    for i, (name, err) in enumerate(order[:-1]):
-        if err and order[i + 1][0] == name:
-            for e in errors.values():
-                if e["tool"] == name:
-                    e["retried"] = True
+    # a retry: a later call that tried the same job again, passing or not
+    for i, c in enumerate(order):
+        if c["key"] is None:
+            continue
+        e = errors[c["key"]]
+        e["retried"] = e["retried"] or bool(tries_after(order, i))
+        worked = worked_after(order, i)
+        if worked and e.get("worked", SAME_CALL) == SAME_CALL:  # a changed call says more than the same one passing later
+            e["worked"], e["example"] = worked, summarize_input(c["name"], c["input"])
     shapes, exact = Counter(), Counter()
     for u in uses.values():
         if u["name"] in SHELL_TOOLS and u["input"].get("command"):
@@ -423,6 +434,172 @@ def summarize_input(name: str, inp: dict) -> str:
     return name
 
 
+WORKED_WINDOW = 8  # how many later calls of the same tool may still be the retry of a failed one
+# The error blames a name in the call (so a respelled or relocated name is the fix), or the text of the call itself.
+ABSENT_RE = re.compile(r"not found|no such|cannot find|could not find|cannot open|does not exist|doesn't exist|doesn't have|unknown|unrecogni[sz]ed|"
+                       r"invalid|missing|is not a|did you mean|cannot be found|could not read|enoent|404", re.I)
+MALFORMED_RE = re.compile(r"syntax ?error|indentation ?error|unterminated|never closed|unexpected (?:token|eof|end|indent|character|identifier|string|symbol|keyword)|parse error|introduced new syntax", re.I)
+# A setting of how the job runs, and an error that asks for another value of it.
+TUNING_RE = re.compile(r"(?<![A-Za-z])(?:port|timeout|limit|max|retries|jobs|workers|depth|offset)(?![A-Za-z])", re.I)
+TUNE_ERROR_RE = re.compile(r"in use|EADDRINUSE|EACCES|timed? ?out|limit|too (?:many|large|long)|exceed", re.I)
+
+
+def _one_slip(a: str, b: str) -> bool:
+    """a and b differ by one letter added or dropped, two swapped, or case. A replaced letter does not count: test_a
+    and test_b, or page 1 and page 2, are two things."""
+    if a.lower() == b.lower():
+        return True
+    short, long = sorted((a, b), key=len)
+    if len(short) < 3 or len(long) > 80:
+        return False
+    if len(long) == len(short) + 1:
+        return any(long[:i] + long[i + 1:] == short and not long[i].isdigit() for i in range(len(long)))
+    return len(a) == len(b) and any(a[:i] + a[i + 1] + a[i] + a[i + 2:] == b and not a[i:i + 2].isdigit() for i in range(len(a) - 1))
+
+
+def _same_place(a: str, b: str, error: str) -> bool:
+    """One file or address with folders added or dropped, when the error says the first was not there. A swapped folder
+    does not count: packages/core/README.md and packages/ui/README.md are two files."""
+    x, y = sorted(([p for p in re.split(r"[\\/]", v) if p not in ("", ".", "~")] for v in (a, b)), key=len)
+    rest = iter(y)
+    return bool(x) and x[-1] == y[-1] and bool(ABSENT_RE.search(error)) and all(p in rest for p in x)
+
+
+def _segments(cmd: str) -> tuple[list[list[str]], list[str]]:
+    """A command line as its commands (each a list of words, quotes kept whole) and the operators between them."""
+    segs, ops = [[]], []
+    for w in re.findall(r"""&&|\|\||\d*>&\d|\d*>>?|[|;\n]|(?:"[^"]*"|'[^']*'|[^\s|;&>"'])+|\S""", cmd.strip()):
+        if w in ("&&", "||", "|", ";", "\n", "&"):
+            ops.append(w)
+            segs.append([])
+        elif not re.fullmatch(r"\d*>&\d", w):
+            segs[-1].append(w)
+    return segs, ops
+
+
+def _names(error: str, word: str) -> bool:
+    return re.search(r"(?<![\w-])" + re.escape(word) + r"(?!\w)", error) is not None
+
+
+def _same_command(a: list[str], b: list[str], error: str) -> bool:
+    """Whether command b does what command a failed to do. Every difference must be one the error asks for: a variable
+    it names, a misspelt or misplaced word, a flag it blames, a port or a limit it complains about."""
+    def split(words: list[str]) -> tuple[dict, str, list[str], dict[str, str]]:
+        env, plain, flags, last = {}, [], {}, None
+        n = next((i for i, w in enumerate(words) if not re.match(r"\w+=", w)), len(words))
+        env = dict(w.split("=", 1) for w in words[:n])
+        for w in words[n + 1:]:
+            if re.match(r"--?[A-Za-z]", w):
+                last, _, val = w.partition("=")
+                flags[last] = val
+                last = None if val else last
+            elif last and re.fullmatch(r"\d+", w) and TUNING_RE.search(last):
+                flags[last], last = w, None
+            else:
+                plain.append(w)
+                last = None
+        prog = re.split(r"[\\/]", words[n].strip("\"'"))[-1] if n < len(words) else ""
+        return env, re.sub(r"(\.exe|[\d.]+)$", "", prog), plain, flags
+    (ea, ca, pa, fa), (eb, cb, pb, fb) = split(a), split(b)
+    if ca != cb or len(pa) != len(pb) or any(eb.get(k) != v for k, v in ea.items()) or any(k not in ea and not _names(error, k) for k in eb):
+        return False
+    absent = "\n".join(x for x in error.splitlines() if ABSENT_RE.search(x))
+    if not all(x == y or _same_place(x, y, error) or (_one_slip(x, y) and _names(absent, x.strip("\"'"))) for x, y in zip(pa, pb)):
+        return False
+    gone, new = [f for f in fa if f not in fb], [f for f in fb if f not in fa]
+    letters = "".join(f[1:] for f in fb if not f.startswith("--"))
+
+    def blamed(f: str) -> bool:  # -rP is blamed by an error about -P
+        lost = [c for c in f[1:] if c not in letters]
+        return _names(error, f) or _names(absent, f.lstrip("-")) or (len(f) <= 5 and f[1] != "-" and all(_names(error, "-" + c) for c in lost))
+    return (all(map(blamed, gone)) and len(new) <= len(gone) and not {"--help", "-help", "-h", "--version"} & set(new)
+            and all(fa[f] == fb[f] or (TUNING_RE.search(f) and TUNE_ERROR_RE.search(error)) for f in fa if f in fb))
+
+
+def _same_text(a: str, b: str, error: str) -> bool:
+    """Long text (a query, a script, an edit) that was only respaced, had a misspelt word fixed, or was repaired
+    after the error called it malformed."""
+    x, y = re.findall(r"\w+|[^\w\s]", a), re.findall(r"\w+|[^\w\s]", b)
+    if x == y:
+        return True
+    if len(x) == len(y) and ABSENT_RE.search(error) and all(p == q or _one_slip(p, q) and p in error for p, q in zip(x, y)):
+        return True
+    return 10 <= len(x) <= 3000 and len(y) <= 3000 and bool(MALFORMED_RE.search(error)) and difflib.SequenceMatcher(None, x, y, autojunk=False).ratio() >= 0.9
+
+
+def same_job(name: str, a: dict, b: dict, error: str = "") -> bool:
+    """Whether call b is another try at what call a failed to do. A wrong pair becomes a wrong rule, so anything that
+    could be the next job instead (the same file with another command, the same query tool with another query) is no."""
+    if name in SHELL_TOOLS:
+        x, y = str(a.get("command") or ""), str(b.get("command") or "")
+        if not x.strip() or not y.strip():
+            return False
+        if x.split() == y.split() or ("\n" in x and x.split()[0] == y.split()[0] and _same_text(x, y, error)):
+            return True
+        (sa, oa), (sb, ob) = _segments(x), _segments(y)
+        if re.search(r"git [a-z-]+ .*", " ".join(sb[-1])) and re.search(r"(?m)^\s*" + re.escape(" ".join(sb[-1])) + r"\s*$", error):
+            return sa[-1][:2] == sb[-1][:2]  # the error printed this very command as the fix
+        if len(sa) > 1 and sa[0][:1] == ["cd"] and sa[0] == sb[0] and oa[0] == ob[0]:
+            sa, oa, sb, ob = sa[1:], oa[1:], sb[1:], ob[1:]
+        extra = len(sb) - len(sa)
+        if extra > 0 and set(ob[:extra]) == {"&&"}:  # a step put in front with && keeps the exit code
+            if any(p[:1] == ["cd"] for p in sb[:extra]) and not ABSENT_RE.search(error):
+                return False  # the same command in another folder is another job, unless something was missing here
+            sb, ob = sb[extra:], ob[extra:]
+        return oa == ob and any(sa) and len(sa) == len(sb) and all(_same_command(p, q, error) for p, q in zip(sa, sb))
+    changed = [k for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k) and k != "description"]
+    if name in ("Edit", "MultiEdit") and a.get("file_path") == b.get("file_path"):
+        pairs = [(str(a.get(k) or ""), str(b.get(k) or "")) for k in ("old_string", "new_string")]
+        within = [_same_text(x, y, error) or (len(x.strip()) >= 12 and x.strip() in y) for x, y in pairs]
+        return bool(pairs[0][0]) and all(within)
+    for k in changed:
+        x, y = a.get(k), b.get(k)
+        if (TUNING_RE.search(k) and TUNE_ERROR_RE.search(error)) or (isinstance(y, bool) and _names(error, k)):
+            continue
+        if not isinstance(x, str) or not isinstance(y, str):
+            return False
+        if not (_same_place(x, y, error) or _same_text(x, y, error) or (_one_slip(x, y) and ABSENT_RE.search(error))):
+            return False
+    return len(changed) < len(a) or len(a) == 1
+
+
+def describe_retry(name: str, a: dict, b: dict) -> str:
+    """The working call: the command for a shell, the arguments that changed for any other tool."""
+    if a == b or (name in SHELL_TOOLS and a.get("command") == b.get("command")):
+        return SAME_CALL
+    if name in SHELL_TOOLS:
+        spaced = str(a.get("command")).split() == str(b.get("command")).split()
+        return ("only spaces or line breaks changed: " if spaced else "") + summarize_input(name, b)
+
+    def cut(d: dict, k: str) -> str:
+        return re.sub(r"\s+", " ", str(d[k]))[:50] if k in d else "(none)"
+    return ", ".join(f"{k}: only spaces or line breaks changed" if str(a.get(k)).split() == str(b.get(k)).split() else
+                     f"{k}: {cut(a, k)} -> {cut(b, k)}"
+                     for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k) and k != "description")[:220]
+
+
+SAME_CALL = "the same call, later (something in between fixed it, or it is flaky)"
+
+
+def tries_after(calls: list[dict], i: int) -> list[dict]:
+    """The later calls that tried again what call i failed to do. Only a call sent after the failure was known counts:
+    one sent in the same batch is no retry."""
+    bad = calls[i]
+    later = [c for c in calls[i + 1:] if c["name"] == bad["name"] and c["sent"] > bad["done"]][:WORKED_WINDOW]
+    return [c for c in later if _identical(bad, c) or same_job(bad["name"], bad["input"], c["input"], bad.get("error") or "")]
+
+
+def _identical(a: dict, b: dict) -> bool:
+    x, y = (c["input"].get("command") if c["name"] in SHELL_TOOLS else c["input"] for c in (a, b))
+    return bool(x) and x == y
+
+
+def worked_after(calls: list[dict], i: int) -> str | None:
+    """The try that did the job call i failed to do, or None: the identical call passing wins over a changed one."""
+    passed = sorted((c for c in tries_after(calls, i) if not c["err"]), key=lambda c: not _identical(calls[i], c))
+    return describe_retry(calls[i]["name"], calls[i]["input"], passed[0]["input"]) if passed else None
+
+
 def find_tw() -> Path | None:
     """tokenwright's tw.py: $TOKENWRIGHT_TW, the installed plugin cache, or a sibling checkout. None if absent."""
     env = os.environ.get("TOKENWRIGHT_TW")
@@ -464,6 +641,7 @@ def render(h: dict) -> str:
     sec("Corrections and stated preferences (C)", [f"- C{i}: {c}" for i, c in enumerate(h["corrections"], 1)])
     sec("Refused tool calls (D)", [f"- D{i}: {d}" for i, d in enumerate(h["denials"], 1)])
     sec("Errors (E)", [f"- E{i}: {e['tool']} x{e['count']}{' (retried)' if e['retried'] else ''}: {e['line']} | e.g. {e['example']}"
+                       f"{' | worked: ' + e['worked'] if e.get('worked') else ''}"
                        for i, e in enumerate(h["errors"], 1)])
     sec("Repeated command shapes (R)", [f"- R{i}: `{r['shape']}` x{r['count']}" for i, r in enumerate(h["repeats"], 1)] +
         [f"- R{len(h['repeats']) + i}: exact repeat x{r['count']}: `{r['command'][:140]}`" for i, r in enumerate(h["exact_repeats"], 1)])
