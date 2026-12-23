@@ -12,7 +12,7 @@ wrap-up turns into durable improvements, each with an ID the agent cites while i
                   and every message typed mid-turn (queued while the agent worked)
   D  denials       tool calls the user or a permission rule refused (a preference, or a route to avoid)
   E  errors        failed tool calls grouped by tool and first line, with how often, and the next calls of the same
-                  tool after the last one, in order, each ok or failed; whether one was the fix is for the reader to judge
+                  tool from later replies, in order; whether one of them was the fix is for the reader to judge
   R  repeats       shell command shapes run three or more times (script or alias candidates), exact repeats twice
   T  token sinks   the largest tool results (a filter, a narrower read or a script would have cost less)
   W  waste         when the tokenwright plugin is installed: its `tw.py score` sinks (whole reads, repeat reads,
@@ -36,7 +36,7 @@ import subprocess
 import re
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 SHELL_TOOLS = ("Bash", "PowerShell")
@@ -85,7 +85,7 @@ def subagent_ships(sub_dir: Path) -> list[str]:
             msg = o.get("message") if isinstance(o, dict) and isinstance(o.get("message"), dict) else {}
             for c in msg.get("content") if isinstance(msg.get("content"), list) else []:
                 if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") in SHELL_TOOLS:
-                    cmd = str((c.get("input") or {}).get("command") or "")
+                    cmd = str(_dict(c.get("input")).get("command") or "")
                     if SHIP_RE.search(cmd):
                         out.append("[subagent] " + _norm_line(cmd, 140))
     return out
@@ -128,11 +128,15 @@ def find_session(arg: str | None) -> Path | None:
     return max(files, key=lambda p: p.stat().st_mtime) if files else None
 
 
+def _dict(v) -> dict:
+    return v if isinstance(v, dict) else {}
+
+
 def _text(content) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(c.get("text", "") if isinstance(c, dict) and c.get("type") == "text" else
+        return "\n".join(str(c.get("text") or "") if isinstance(c, dict) and c.get("type") == "text" else
                          (c if isinstance(c, str) else "") for c in content)
     return ""
 
@@ -144,7 +148,8 @@ def _result_text(c: dict) -> str:
 
 def _ts(s) -> datetime | None:
     try:
-        return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        t = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
     except ValueError:
         return None
 
@@ -215,7 +220,7 @@ def harvest(path: Path, top: int = 8) -> dict:
     compactions, first_ts, last_ts, cwd = 0, None, None, None
     ships, lessons = [], []
     with path.open(encoding="utf-8", errors="replace") as fh:
-        for line in fh:
+        for row, line in enumerate(fh):
             try:
                 o = json.loads(line)
             except ValueError:
@@ -233,8 +238,8 @@ def harvest(path: Path, top: int = 8) -> dict:
             msg = o.get("message") if isinstance(o.get("message"), dict) else {}
             content = msg.get("content")
             if o.get("type") == "assistant":
-                u = msg.get("usage") or {}
-                key = o.get("requestId") or msg.get("id")
+                u = {k: v for k, v in _dict(msg.get("usage")).items() if isinstance(v, (int, float))}
+                key = str(o.get("requestId") or msg.get("id"))
                 if u and key not in usage_seen:
                     usage_seen.add(key)
                     tok["context"] += sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
@@ -243,8 +248,13 @@ def harvest(path: Path, top: int = 8) -> dict:
                 for c in content if isinstance(content, list) else []:
                     if not isinstance(c, dict) or c.get("type") != "tool_use":
                         continue
+                    if c.get("id") and str(c["id"]) in uses:
+                        continue  # a row written twice
                     name, inp = str(c.get("name")), c.get("input") or {}
-                    uses[str(c.get("id"))] = {"name": name, "input": inp, "ts": ts, "result": "no result"}
+                    inp = inp if isinstance(inp, dict) else {"input": inp}
+                    # the calls of one reply were sent together, though a result can stand between their rows
+                    uses[str(c.get("id"))] = {"name": name, "input": inp, "ts": ts, "result": "no result",
+                                              "reply": msg.get("id") or o.get("requestId") or row}
                     if name == "Skill" and inp.get("skill"):
                         skills[str(inp["skill"])] += 1
                     elif name in EDIT_TOOLS and (inp.get("file_path") or inp.get("notebook_path")):
@@ -261,7 +271,7 @@ def harvest(path: Path, top: int = 8) -> dict:
                 # a message the user typed while the agent was working (Claude Code: a queued_command attachment
                 # absorbed mid-turn); it is nearly always steering, so it is a correction candidate whatever its words
                 a = o["attachment"]
-                if a.get("type") == "queued_command" and (a.get("origin") or {}).get("kind", "human") == "human":
+                if a.get("type") == "queued_command" and _dict(a.get("origin")).get("kind", "human") == "human":
                     prompt = a.get("prompt")
                     parts = prompt if isinstance(prompt, list) else [prompt]
                     # the harness can prepend a tagged block (<browser_instruction>...) to the user's words
@@ -275,7 +285,9 @@ def harvest(path: Path, top: int = 8) -> dict:
                     for c in content:
                         if not isinstance(c, dict) or c.get("type") != "tool_result":
                             continue
-                        u = uses.get(str(c.get("tool_use_id")), {"name": "?", "input": {}, "ts": None})
+                        u = uses.get(str(c.get("tool_use_id")), {"name": "?", "input": {}, "ts": None, "result": "no result", "reply": None})
+                        if u["result"] != "no result":
+                            continue  # a row written twice
                         text = _result_text(c)
                         summary = summarize_input(u["name"], u["input"])
                         results.append((len(text), u["name"], summary))
@@ -294,7 +306,7 @@ def harvest(path: Path, top: int = 8) -> dict:
                             k = (u["name"], _norm_line(text))
                             e = errors.setdefault(k, {"tool": u["name"], "line": k[1], "count": 0})
                             e["count"] += 1
-                            e["example"], e["next"] = call_text(u), len(uses)  # the last one, and how many calls were sent by then
+                            e["example"], e["next"] = call_text(u), (len(uses), u["reply"])  # the last one, and where it stood
                     continue
                 if "<agent-message" in _text(content) or "[Subagent hand-back]" in _text(content):
                     lessons.extend(scan_lessons(_text(content)))  # a background agent's report (isMeta), not the user
@@ -314,7 +326,8 @@ def harvest(path: Path, top: int = 8) -> dict:
                     corrections.append(re.sub(r"\s+", " ", text)[:220])
     shown, calls = sorted(errors.values(), key=lambda e: -e["count"])[:top], list(uses.values())
     for e in shown:
-        later = [u for u in calls[e["next"]:] if u["name"] == e["tool"]][:NEXT_CALLS]
+        sent, reply = e["next"]
+        later = [u for u in calls[sent:] if u["name"] == e["tool"] and u["reply"] != reply][:NEXT_CALLS]
         e["next"] = [{"result": u["result"], "call": call_text(u)} for u in later]
     shapes, exact = Counter(), Counter()
     for u in uses.values():
@@ -417,20 +430,20 @@ def group_slow(slow: list) -> list[dict]:
     return sorted(g.values(), key=lambda r: -r["total"])
 
 
-def summarize_input(name: str, inp: dict) -> str:
+def summarize_input(name: str, inp: dict, width: int = 110) -> str:
     for k in ("command", "file_path", "pattern", "url", "query", "skill", "description", "prompt"):
         if inp.get(k):
-            return re.sub(r"\s+", " ", str(inp[k]))[:110]
+            return re.sub(r"\s+", " ", str(inp[k]))[:width]
     return name
 
 
 def call_text(u: dict) -> str:
-    """A call in one line; a tool without one of the usual arguments shows them all. A cut is marked, since two calls
-    that differ only after it would look the same."""
-    s = summarize_input(u["name"], u["input"])
+    """A call in one line of at most 110 characters; a tool without one of the usual arguments shows them all. A cut is
+    marked, since two calls that differ only after it would look the same."""
+    s = summarize_input(u["name"], u["input"], 111)
     if s == u["name"] and u["input"]:
-        s = json.dumps(u["input"], ensure_ascii=False)[:110]
-    return s + "..." if len(s) == 110 else s
+        s = json.dumps(u["input"], ensure_ascii=False)
+    return s if len(s) <= 110 else s[:107] + "..."
 
 
 def find_tw() -> Path | None:
