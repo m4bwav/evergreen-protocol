@@ -214,7 +214,7 @@ def harvest(path: Path, top: int = 8) -> dict:
     step = 0                              # position in the transcript: a retry is sent after its error came back
     skills, slash, web, agents = Counter(), Counter(), [], []
     files, reads = set(), set()
-    compactions, first_ts, last_ts, cwd = 0, None, None, None
+    compactions, first_ts, last_ts, cwd, versions = 0, None, None, None, []
     ships, lessons = [], []
     with path.open(encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -229,6 +229,8 @@ def harvest(path: Path, top: int = 8) -> dict:
                 first_ts = first_ts or ts
                 last_ts = ts
             cwd = cwd or o.get("cwd")
+            if isinstance(o.get("version"), str) and o["version"] not in versions:
+                versions.append(o["version"])  # the agent may update itself between two turns
             if o.get("isCompactSummary"):
                 compactions += 1
                 continue
@@ -352,7 +354,7 @@ def harvest(path: Path, top: int = 8) -> dict:
     sub_dir = path.with_suffix("") / "subagents"
     return {
         "session": path.stem, "file": str(path), "cwd": cwd,
-        "start": first_ts.isoformat(timespec="minutes") if first_ts else None,
+        "versions": versions, "start": first_ts.isoformat(timespec="minutes") if first_ts else None,
         "minutes": int((last_ts - first_ts).total_seconds() // 60) if first_ts and last_ts else None,
         "tokens": dict(tok), "user_turns": user_turns, "interrupts": interrupts, "compactions": compactions,
         "corrections": corrections[:top * 2],
@@ -630,7 +632,8 @@ def render(h: dict) -> str:
     out = [f"# Wrap-up harvest: session {h['session']}",
            f"started {h['start']}, {h['minutes']} min, {h['user_turns']} user turns, {t.get('turns', 0)} model turns, "
            f"{t.get('context', 0):,} context tokens read, {t.get('output', 0):,} output tokens, "
-           f"{h['interrupts']} interrupts, {h['compactions']} compactions",
+           f"{h['interrupts']} interrupts, {h['compactions']} compactions"
+           + (f", agent version {', '.join(h['versions'])}" if h.get("versions") else ""),
            f"transcript: {h['file']}"]
     if h["compactions"]:
         out.append("note: the session was compacted; what came before the summary is only in this harvest and the summary")

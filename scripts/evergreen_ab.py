@@ -35,6 +35,9 @@ from datetime import date, datetime
 from pathlib import Path
 
 import evergreen_worth as ew
+from run_limited import run_limited
+
+CHECK_SECONDS = 300  # for a command an eval case names as its evidence
 
 _SHELL = ["python *", "python3 *", "py *", "node *", "npm view*", "npm pack*", "npm test*", "ls*", "cat *", "mkdir *",
           "git status*", "git log*", "git diff*", "git show*", "gh api *", "gh repo view*", "curl *", "bash *", "sh *"]
@@ -77,8 +80,7 @@ def run_check(check: str, run: Path, home: Path | None) -> bool | None:
     if not m:
         return None
     try:
-        return subprocess.run(localize(m.group(1).split(), run, home), cwd=str(run), capture_output=True,
-                              timeout=300).returncode == 0
+        return run_limited(localize(m.group(1).split(), run, home), CHECK_SECONDS, cwd=str(run), capture_output=True).returncode == 0
     except Exception:
         return False
 
@@ -118,7 +120,7 @@ def run_claude(prompt: str, cwd: Path, extra: list[str], timeout: int = 1800) ->
     args = [claude_binary(), "-p", prompt, "--output-format", "stream-json", "--verbose", "--no-session-persistence", *extra]
     t0 = time.time()
     try:
-        r = subprocess.run(args, cwd=str(cwd), capture_output=True, timeout=timeout)
+        r = run_limited(args, timeout, cwd=str(cwd), capture_output=True)
         return r.stdout.decode("utf-8", "replace"), time.time() - t0, r.returncode
     except subprocess.TimeoutExpired as e:
         return (e.stdout or b"").decode("utf-8", "replace"), time.time() - t0, -1
@@ -385,7 +387,7 @@ def grade(ev, run: Path, res: dict, variables: dict[str, str], base_commit: str 
                 # quoted: an interpreter or home path with a space broke the shell command and failed every run (L-040)
                 cmd = subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
             try:
-                r = subprocess.run(cmd, shell=True, cwd=str(run), capture_output=True, timeout=300)
+                r = run_limited(cmd, CHECK_SECONDS, shell=True, cwd=str(run), capture_output=True)
                 outp = r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace")
                 own = (ev["expect"] in outp) if ev.get("expect") else r.returncode == 0
             except Exception:
