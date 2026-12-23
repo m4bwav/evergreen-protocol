@@ -4,6 +4,7 @@
 # harvestwright: as-noise-floor https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (worth --power)
 # harvestwright: as-mechanism-wired https://github.com/anthropics/skills/blob/6e83444/skills/claude-api/shared/evals/eval-audit.md tier A 2026-12-04 (worth-knockout)
 # harvestwright: as-blind-comparator https://github.com/anthropics/skills/blob/6e83444/skills/skill-creator/agents/comparator.md tier A 2026-12-04 (worth-blind)
+# harvestwright: W7225195197 https://zenodo.org/records/23933444 tier - 2026-12-23 (worth-assert, never-passes; method only)
 """evergreen_worth.py - is a skill worth its tokens? The `worth` and `worth-hook` commands of evergreen.py.
 
 Two kinds of evidence, cheapest first (protocol/TESTING.md section 8):
@@ -1721,7 +1722,49 @@ def cmd_dup(a):
 # Per-grader scan of the with-versus-without runs (idea credited, Apache-2.0; code written fresh). A case-level pass
 # rate hides which single check carries the gain: one grader that passes in both arms proves nothing about the skill,
 # one that fails in both is broken or out of reach, one that fails only with the skill marks harm.
-ASSERT_CLASSES = ("discriminating", "non-discriminating", "broken", "harmful", "flaky")
+# never-passes is the same finding on a run with the skill alone (`--ablation none`), where nothing used to be said.
+ASSERT_CLASSES = ("discriminating", "non-discriminating", "broken", "harmful", "flaky", "never-passes")
+# In a study of 288 runs all 25 failures were read one by one and all 25 were the grader's fault (zenodo 23933444). In the
+# owner's result files 45 checks failed every run of a result: of the 34 whose end is known, 27 were cured by rewriting the
+# check or the prompt and 7 passed later unchanged (2026-12-23).
+SUSPECT_CHECK = ("no run ever passed these, so suspect the check before the skill (27 of 34 such checks were cured by rewriting the "
+                 "check or the prompt, TESTING.md section 5): try the check on a right answer by hand, then ask whether the prompt "
+                 "says what it wants, whether the run can reach the folder it names, whether the tool is granted and whether the "
+                 "judge is shown it")
+
+
+def _graded(runs: list) -> list[dict]:
+    """The grader rows that count: of runs that ended properly, without a judge the cost ceiling skipped (it is written
+    down as failed though nobody asked it, with the harness's own words "skipped: cost ceiling") and without graders kept
+    out of the comparison."""
+    return [g for r in runs or [] if not r.get("error") for g in r.get("graders") or []
+            if g.get("scored") is not False and not g.get("withOnly") and not str(g.get("explanation") or "").startswith("skipped: cost ceiling")]
+
+
+def _counts(runs: list) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for g in _graded(runs):
+        k = out.setdefault(g.get("name") or "?", [0, 0])
+        k[0] += bool(g.get("passed")); k[1] += 1
+    return out
+
+
+def _grader_of(case: dict, name: str) -> dict:
+    return next((g for g in case.get("graders") or [] if g.get("name") == name), {})
+
+
+def _why_failed(case: dict, name: str) -> str:
+    """What the grader said of its first failure; for a judge that is asked for something it is not shown, that."""
+    g = _grader_of(case, name)
+    conf = g.get("config") or {}
+    if g.get("type") == "llm" and conf.get("focus") in (None, "", "last_message"):
+        import evergreen_probe as epr
+        miss = epr.unseen(conf.get("criteria") or "", case.get("promptMarkdown") or "")
+        if miss:
+            return (f"the judge is not shown {miss[0]['needs']}: {re.sub(r'^[-*] ', '', miss[0]['asks'])[:160]}"
+                    + (f" (and {len(miss) - 1} more)" if len(miss) > 1 else ""))
+    said = next((str(x.get("explanation") or "") for x in _graded(case["arms"].get("with")) if x.get("name") == name and not x.get("passed")), "")
+    return re.sub(r"\s+", " ", said).strip()[:200]
 
 
 def assertion_classes(unit: Path, results: list[str] | None = None, case_glob: str | None = None) -> dict:
@@ -1729,44 +1772,63 @@ def assertion_classes(unit: Path, results: list[str] | None = None, case_glob: s
 
     discriminating: passes every with run, fails every without run. non-discriminating: passes every run in both
     arms. broken: fails every run in both arms. Decoy cases are left out. harmful: fails every with run, passes every without run. flaky:
-    anything else (it flips inside an arm); `lean` says which arm passes it more often."""
+    anything else (it flips inside an arm); `lean` says which arm passes it more often. A check that failed in both arms and
+    has passed in a newer run with the skill alone is flaky too, with that run's day in `since`: no arm to compare it with.
+    never-passes: fails every run (two or more) of a newer or only result that has no second arm; trigger cases are left out
+    there, since a skill that never fires is the description's fault. broken and never-passes carry `why`, what the grader
+    said, and `passed_before`, the last result in which the same check on the same prompt passed a run."""
     files = result_files(unit, results)
     kinds = case_kinds(unit)
     latest: dict[str, tuple[str, dict]] = {}
+    alone: dict[str, tuple[str, dict]] = {}
+    passes: dict[tuple, list[str]] = {}
+
+    def wording(c: dict, name: str) -> tuple:
+        return (c["name"], name, json.dumps([_grader_of(c, name).get("config"), c.get("promptMarkdown")], sort_keys=True))
+
     for f in files:
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
         except Exception:
             continue
-        if (d.get("suite") or {}).get("ablation", "with-without") != "with-without":
-            continue
+        two_arms = (d.get("suite") or {}).get("ablation", "with-without") == "with-without"
         for c in d.get("cases") or []:
             cid = c.get("name") or ""
             arms = c.get("arms") or {}
-            if not cid or not arms.get("with") or not arms.get("without"):
+            if not cid or not arms.get("with"):
                 continue
             if case_glob and not case_match(cid, case_glob):
                 continue
             if kinds.get(cid, {}).get("decoy") or cid.startswith("decoy"):
                 continue  # a decoy should pass in both arms; that is its job, not a weak check
             stamp = d.get("startedAt") or f.parent.name
-            if cid not in latest or stamp > latest[cid][0]:
-                latest[cid] = (stamp, c)
-    rows = []
-    for cid, (_, c) in sorted(latest.items()):
-        counts: dict[str, dict[str, list[int]]] = {}
-        for arm in ("with", "without"):
-            for r in c["arms"][arm]:
-                if r.get("error"):
-                    continue
-                for g in r.get("graders") or []:
-                    if g.get("scored") is False or g.get("withOnly"):
-                        continue
-                    k = counts.setdefault(g.get("name") or "?", {"with": [0, 0], "without": [0, 0]})[arm]
-                    k[0] += bool(g.get("passed")); k[1] += 1
-        for name, k in counts.items():
-            (pw, nw), (po, no) = k["with"], k["without"]
-            if not nw or not no:
+            for name, (ok, _) in _counts(arms["with"] + (arms.get("without") or [])).items():
+                if ok:
+                    passes.setdefault(wording(c, name), []).append(stamp)
+            if two_arms and arms.get("without"):
+                into = latest
+            elif not arms.get("without") and kinds.get(cid, {}).get("kind") != "trigger" and not cid.startswith("trigger"):
+                into = alone
+            else:
+                continue
+            if cid not in into or stamp > into[cid][0]:
+                into[cid] = (stamp, c)
+
+    def reason(cid: str, name: str, stamp: str, c: dict) -> dict:
+        return {"why": _why_failed(c, name), "passed_before": max((s for s in passes.get(wording(c, name), []) if s < stamp), default=None)}
+
+    rows, dead = [], {}
+    for cid, (stamp, c) in alone.items():
+        if cid not in latest or stamp > latest[cid][0]:
+            for name, (ok, n) in _counts(c["arms"]["with"]).items():
+                if n >= 2 and not ok:
+                    dead[(cid, name)] = {"case": cid, "grader": name, "class": "never-passes", "with": f"0/{n}", "without": None,
+                                         "lean": "even", **reason(cid, name, stamp, c)}
+    for cid, (stamp, c) in sorted(latest.items()):
+        with_, without = _counts(c["arms"]["with"]), _counts(c["arms"]["without"])
+        for name in dict.fromkeys([*with_, *without]):
+            (pw, nw), (po, no) = with_.get(name, (0, 0)), without.get(name, (0, 0))
+            if not nw or not no or (cid, name) in dead:
                 continue
             if pw == nw and po == no:
                 cls = "non-discriminating"
@@ -1780,13 +1842,19 @@ def assertion_classes(unit: Path, results: list[str] | None = None, case_glob: s
                 cls = "flaky"
             rw, ro = pw / nw, po / no
             lean = "with" if rw > ro else "without" if ro > rw else "even"
-            rows.append({"case": cid, "grader": name, "class": cls, "with": f"{pw}/{nw}", "without": f"{po}/{no}", "lean": lean})
+            newer = alone.get(cid)
+            more = reason(cid, name, stamp, c) if cls == "broken" else {}
+            if more and newer and newer[0] > stamp and _counts(newer[1]["arms"]["with"]).get(name, (0, 0))[0]:
+                cls, lean, more = "flaky", "with", {"since": newer[0]}
+            rows.append({"case": cid, "grader": name, "class": cls, "with": f"{pw}/{nw}", "without": f"{po}/{no}", "lean": lean, **more})
+    rows = sorted([*rows, *dead.values()], key=lambda r: r["case"])
     totals = {k: sum(1 for r in rows if r["class"] == k) for k in ASSERT_CLASSES}
-    return {"unit": str(unit), "files": len(files), "cases": len(latest), "rows": rows, "totals": totals}
+    return {"unit": str(unit), "files": len(files), "cases": len(set(latest) | {r["case"] for r in rows}), "rows": rows, "totals": totals,
+            "alone": len(alone)}
 
 
 def cmd_worth_assert(a):
-    """Exit 0 when every grader separates the arms or flips only, 1 on a broken or harmful one (or any
+    """Exit 0 when every grader separates the arms or flips only, 1 on a broken, never-passing or harmful one (or any
     non-discriminating one with --strict), 2 when there is nothing to read."""
     unit = Path(a.target).expanduser().resolve()
     if not unit.exists():
@@ -1794,7 +1862,8 @@ def cmd_worth_assert(a):
         sys.exit(2)
     r = assertion_classes(unit, a.results, a.case)
     if not r["rows"]:
-        print(f"worth-assert: no with-without runs with per-grader results under {unit} ({r['files']} result files)",
+        print(f"worth-assert: no with-without runs with per-grader results under {unit} ({r['files']} result files)"
+              + (f"; {r['alone']} cases ran with the skill alone, and no check of theirs failed every run" if r["alone"] else ""),
               file=sys.stderr)
         sys.exit(2)
     if a.json:
@@ -1806,14 +1875,23 @@ def cmd_worth_assert(a):
             if row["class"] == "discriminating" and not a.verbose:
                 continue
             extra = f" (leans {row['lean']})" if row["class"] == "flaky" else ""
-            print(f"  {row['class']:<18} {row['case']} / {row['grader']}: with {row['with']}, without {row['without']}{extra}")
+            if row.get("since"):
+                extra += f"; passed on {row['since'][:10]} with the skill alone, so run both arms again"
+            if row.get("passed_before"):
+                extra += f"; passed on {row['passed_before'][:10]} with the same wording, so look at what changed since"
+            extra += f"; {row['why']}" if row.get("why") else ""
+            print(f"  {row['class']:<18} {row['case']} / {row['grader']}: with {row['with']}, "
+                  + (f"without {row['without']}" if row["without"] else "no second arm") + extra)
         if t["non-discriminating"]:
             print("non-discriminating: passes without the skill, so it proves nothing about it; tighten it or count it as cost")
         if t["broken"]:
             print("broken: fails in both arms; check the grader by hand on one kept run before trusting the case")
+        if any("why" in x and not x["passed_before"] for x in r["rows"]):
+            print(SUSPECT_CHECK)
         if t["harmful"]:
             print("harmful: the skill makes this check fail; send the case to evergreen-tune")
-    bad = r["totals"]["broken"] + r["totals"]["harmful"] + (r["totals"]["non-discriminating"] if a.strict_assert else 0)
+    bad = (r["totals"]["broken"] + r["totals"]["harmful"] + r["totals"]["never-passes"]
+           + (r["totals"]["non-discriminating"] if a.strict_assert else 0))
     sys.exit(1 if bad else 0)
 
 
@@ -2038,7 +2116,8 @@ def add_parsers(sp, common):
     s.add_argument("--json", action="store_true"); s.add_argument("--verbose", "-v", action="store_true", help="full report per skill in a multi-skill run")
     s.set_defaults(fn=cmd_worth)
     s = sp.add_parser("worth-assert", parents=[common], help="which graders separate the with and without arms: "
-                      "discriminating, non-discriminating, broken, harmful or flaky")
+                      "discriminating, non-discriminating, broken, harmful or flaky; on runs with the skill alone, the checks "
+                      "that failed every run")
     s.add_argument("target", help="a unit folder (its evals/results) or a plugin root")
     s.add_argument("--results", nargs="*", metavar="PATH", help="aggregate-result.json files or folders (default: <unit>/evals/results)")
     s.add_argument("--case", metavar="GLOB", action=CaseGlobs, help="only these cases (globs joined by |)")
