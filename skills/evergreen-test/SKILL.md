@@ -62,7 +62,7 @@ EG tested <unit> --passed N --failed M [--failing id,id] --harness <name> --note
 
 It updates `evergreen.json.tests` and prints the next `T-` id. Write that entry at the top of `TESTS.md`: harness, environment, judge model and whether it is calibrated (with the kappa), passed/total, one line per failing case (`id · kind · class · what the evidence showed`), `not covered:` (what this suite cannot sense), redundant cases if any, and `led to:` (fill in after tuning; `none` for a clean run). Trigger results from a subagent are a proxy for the main loop: say so in the entry. When the unit sets `files.changelog_fragments`, write the entry as a fragment instead: `EG changes new <unit> --log tests --title "<harness> · <env> · <passed>/<total>" --body "..."` (PROTOCOL.md §2).
 
-If any case failed: hand over to `evergreen-tune` in this session with the case ids and the evidence collected. Do not edit the skill here.
+A case that fails only on a model the unit does not claim to support is a line in the entry, not an id in `--failing`. If any other case failed: hand over to `evergreen-tune` in this session with the case ids and the evidence collected. Do not edit the skill here.
 
 ## Step 5: report
 
