@@ -4467,7 +4467,7 @@ class AuditSeesEveryUnit(unittest.TestCase):
         self.unit("z-last", next_due="2026-01-01")
         out = capture(["audit", "--roots", str(self.root)])
         self.assertIn("a-raises: evergreen.json cannot be audited (AttributeError", out)
-        self.assertIn("b-unparsed: evergreen.json cannot be audited (JSONDecodeError", out)
+        self.assertIn("b-unparsed: evergreen.json cannot be audited (ValueError", out)
         self.assertIn(nameless.name + " ", out)
         self.assertRegex(out, r"z-last .*STALE")
         self.assertIn("2 unreadable", out)
@@ -5153,6 +5153,40 @@ class GraderProbe(unittest.TestCase):
         self.assertIn("notes/today.md exists", said[0])
 
 
+class DamagedState(unittest.TestCase):
+    """A unit's evergreen.json that was cut or saved by another program: named, never replaced, and `checked` ends with 1."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.p = self.d / "evergreen.json"
+        self.p.write_bytes(b'{\n  "name": "x",\n  "tier": "fast",\n  "interval_days": 14,\n  "history": []\n}\n')
+
+    def checked(self):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = eg.main(["checked", str(self.d), "--m", "0", "--no-notify", "--no-jitter"])
+        return code, err.getvalue()
+
+    def test_named_and_kept(self):
+        good = self.p.read_bytes()
+        for raw in (good[:-9], b"", b"[]", b"null", good.decode().encode("utf-16")):
+            self.p.write_bytes(raw)
+            code, err = self.checked()
+            self.assertEqual((code, self.p.read_bytes()), (1, raw))
+            self.assertIn("evergreen.json", err)
+        self.p.write_bytes(b"\xef\xbb\xbf" + good)
+        self.assertEqual(self.checked()[0], 0)
+        self.assertEqual(len(json.loads(self.p.read_bytes())["history"]), 1)
+
+    def test_a_save_that_fails_leaves_the_old_file(self):
+        good = self.p.read_bytes()
+        with unittest.mock.patch.object(eg.os, "replace", side_effect=PermissionError(13, "in use")):
+            code, err = self.checked()
+        self.assertEqual((code, self.p.read_bytes(), [x.name for x in self.d.iterdir()]), (1, good, ["evergreen.json"]))
+        self.assertIn("in use", err)
+
+
 class ReviewSet(unittest.TestCase):
     """`evergreen.py review` / `review-read`: failing cases become one askwright question each; answers feed back."""
 
@@ -5194,6 +5228,20 @@ class ReviewSet(unittest.TestCase):
         erv.read_back(self.u, out)  # re-reading the same set does not duplicate
         fb = json.loads((self.u / "evals" / "review-feedback.json").read_text(encoding="utf-8"))
         self.assertEqual(len(fb["cases"]["bad"]), 1)
+        # damaged feedback is the owner's own words: it is named and left as it is
+        p = self.u / "evals" / "review-feedback.json"
+        good = p.read_bytes()
+        for raw in (good[:-20], b"", b"[]", good.decode("utf-8").encode("utf-16")):
+            p.write_bytes(raw)
+            rb = erv.read_back(self.u, out)
+            self.assertFalse(rb["ok"])
+            self.assertIn("review-feedback.json", rb["reason"])
+            self.assertEqual(p.read_bytes(), raw)
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertTrue(erv.build(self.u, Path(self.tmp.name) / "set2")["ok"])
+            self.assertIn("cannot be read", err.getvalue())
+        p.write_bytes(b"\xef\xbb\xbf" + good)
+        self.assertEqual(erv.read_back(self.u, out)["count"], 1)
         self.assertEqual(fb["cases"]["bad"][0]["verdict"], "fix-case")
         r2 = erv.build(self.u, Path(self.tmp.name) / "set2")
         self.assertEqual(r2["with_earlier_feedback"], 1)

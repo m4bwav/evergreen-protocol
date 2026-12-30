@@ -26,6 +26,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evergreen as eg  # noqa: E402
+
 VERDICTS = [
     ("tune-skill", "Tune the skill", "evergreen-tune works on the skill for this case."),
     ("fix-case", "Fix the case or grader", "Class harness: the case changes, the skill does not."),
@@ -173,12 +176,8 @@ def benchmark_tab(by: dict[str, list[dict]]) -> dict:
 
 
 def load_feedback(unit: Path) -> dict:
-    p = unit / FEEDBACK
-    try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-        return d if isinstance(d.get("cases"), dict) else {"cases": {}}
-    except (OSError, ValueError, AttributeError):
-        return {"cases": {}}
+    """The verdicts so far. Nothing rebuilds them, so ValueError or OSError when the file is damaged or in use."""
+    return eg.read_store(unit / FEEDBACK, {"cases": {}}, lambda d: isinstance(d, dict) and isinstance(d.get("cases"), dict))
 
 
 def build(unit: Path, out: Path | None = None, results: list[str] | None = None, take_all: bool = False,
@@ -186,7 +185,11 @@ def build(unit: Path, out: Path | None = None, results: list[str] | None = None,
     by = rounds(result_files(unit, results))
     if not by:
         return {"ok": False, "reason": "no aggregate-result.json", "count": 0}
-    fb = load_feedback(unit)["cases"]
+    try:
+        fb = load_feedback(unit)["cases"]
+    except (OSError, ValueError) as e:
+        print(f"[evergreen] {unit / FEEDBACK} cannot be read, so no earlier feedback is shown: {e}", file=sys.stderr)
+        fb = {}
     picked = [n for n in sorted(by) if take_all or (lambda r: r[1] and r[0] < r[1])(arm_rate(by[n][0]["case"], "with"))]
     summary = {"ok": True, "cases": len(by), "count": len(picked),
                "with_reply": sum(1 for n in picked if any(reply_text(r.get("tracePath"))
@@ -221,8 +224,11 @@ def read_back(unit: Path, set_dir: Path) -> dict:
         ans = json.loads((set_dir / "answers.json").read_text(encoding="utf-8")).get("answers") or {}
     except (OSError, ValueError, AttributeError):
         ans = {}
+    try:
+        fb = load_feedback(unit)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "reason": f"{unit / FEEDBACK} cannot be read ({e}); nothing was written, repair it or move it away", "count": 0}
     labels = {i: lab for i, lab, _ in VERDICTS}
-    fb = load_feedback(unit)
     got = []
     for qid, meta in man.get("questions", {}).items():
         a = ans.get(qid) or {}
@@ -242,7 +248,7 @@ def read_back(unit: Path, set_dir: Path) -> dict:
     if got:
         p = unit / FEEDBACK
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(fb, indent=1, ensure_ascii=False), encoding="utf-8")
+        eg.replace_file(p, json.dumps(fb, indent=1, ensure_ascii=False) + "\n")
     return {"ok": True, "count": len(got), "of": len(man.get("questions", {})), "feedback": str(unit / FEEDBACK), "read": got}
 
 

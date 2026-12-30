@@ -207,7 +207,14 @@ def load_state(unit: str | Path) -> tuple[Path, dict]:
         if not named:
             raise FileNotFoundError(f"no evergreen.json in {d}" + (", and no registered unit has that name" if bare else ""))
         d = named[0]
-    return d, json.loads((d / "evergreen.json").read_text(encoding="utf-8"))
+    p = d / "evergreen.json"
+    try:
+        st = json.loads(p.read_text(encoding="utf-8-sig"))
+    except ValueError as e:
+        raise ValueError(f"{p} cannot be read: {e}") from None
+    if not isinstance(st, dict):
+        raise ValueError(f"{p} holds no JSON object")
+    return d, st
 
 
 def write_lf(p: Path, text: str) -> None:
@@ -217,12 +224,13 @@ def write_lf(p: Path, text: str) -> None:
 
 
 def save_state(d: Path, st: dict) -> None:
-    """New files get LF; an existing CRLF file keeps CRLF, so a check does not turn into a whole-file diff."""
-    p = d / "evergreen.json"
+    """New files get LF; an existing CRLF file keeps CRLF, so a check does not turn into a whole-file diff. Whole or not
+    at all: a run cut off here leaves the old file."""
+    p = (d / "evergreen.json").resolve()  # a link stays one
     text = json.dumps(st, indent=2, ensure_ascii=False) + "\n"
     if p.exists() and b"\r\n" in p.read_bytes():
         text = text.replace("\n", "\r\n")
-    write_lf(p, text)
+    replace_file(p, text)
 
 
 def today() -> date:
@@ -310,7 +318,7 @@ def read_store(p: Path, empty, ok):
     except FileNotFoundError:
         return empty
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8-sig"))  # Notepad and Windows PowerShell write the mark
     except RecursionError:
         raise ValueError("nested too deep") from None
     if not ok(data):
@@ -4253,7 +4261,7 @@ def main(argv=None):
         raise
     except Exception as e:  # fail soft: hooks must never break a session
         print(f"[evergreen] {a.cmd} failed: {e}", file=sys.stderr)
-        if a.strict:
+        if a.strict or a.cmd == "checked":  # no hook: a crash must not read as a check on record
             return 1
     return 0
 
