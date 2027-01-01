@@ -1,6 +1,0 @@
-### R-20261230-1 · 2026-12-30 · Antigravity installs Claude Code plugins, and a native manifest switches the hook conversion off
-- Summary: `agy plugin install` took 84 of 89 plugin repositories unchanged: one with only `.claude-plugin/plugin.json` is converted, `hooks/hooks.json` included (matchers and paths translated, SessionEnd and the `Skill` matcher dropped). This plugin has a root `plugin.json`, so it loads natively: 16 skills and evergreen-tester arrive, the hooks do not, and evergreen-mapper and evergreen-researcher are skipped because their `tools` line is a comma list. A YAML list passes `agy plugin validate`, but Google's subagent page warns that an unknown tool name can make a subagent stop responding, so the files stay as they are. `validate` and installs from a folder or a GitHub address need no sign-in. Whether converted hooks do anything is untested.
-- Track: subject, tooling
-- Sources: https://antigravity.google/docs/build-plugins/, https://antigravity.google/docs/plugins/, https://antigravity.google/docs/hooks/, https://antigravity.google/docs/subagents/, CLI 1.6.6 run on 2026-12-30
-- Magnitude: 0.3
-- Applied: protocol/PORTABILITY.md, Per-environment notes; README.md, install
