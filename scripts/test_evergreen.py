@@ -161,6 +161,67 @@ class TriggerProbeTest(unittest.TestCase):
             pr.feed(ln)
         self.assertFalse(pr.done)
 
+    def test_a_skill_the_session_does_not_list_is_told_apart_from_a_miss(self):
+        call = self.stream(("tool", "Bash", ['{}']))
+        for listed, unseen in ((["plug:other"], True), (["plug:x"], False), (["x"], False), (["xy"], True)):
+            init = json.dumps({"type": "system", "subtype": "init", "skills": listed, "slash_commands": ["help"]})
+            pr, n = self.run_probe([init] + call, "x")
+            self.assertEqual((pr.unseen, pr.done, n == 1), (unseen, True, unseen), listed)
+        command = json.dumps({"type": "system", "subtype": "init", "skills": [], "slash_commands": ["x"]})
+        old = json.dumps({"type": "system", "subtype": "init"})  # an older CLI names no skills
+        for first in (command, old):
+            self.assertFalse(self.run_probe([first] + call, "x")[0].unseen)
+        self.assertFalse(self.run_probe([command] + call, "")[0].unseen)
+        init = json.dumps({"type": "system", "subtype": "init", "skills": ["plug:run", "plugs:x"]})
+        for name, fired in (("plug:run", True), ("plugs:x", False)):  # a decoy may name the plugin
+            pr, _ = self.run_probe([init] + self.stream(("tool", "Skill", ['{"skill": "' + name + '"}'])), "plug")
+            self.assertEqual((pr.unseen, pr.fired), (False, fired), name)
+
+    def test_an_unlisted_skill_is_probed_by_its_description(self):
+        """11 of 17 cases of a parked skill failed, and nothing said that the session did not have it."""
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "plug"
+            for name in ("run", "walk"):
+                (d / "skills" / name).mkdir(parents=True)
+                (d / "skills" / name / "SKILL.md").write_text(f'---\nname: plug-{name}\ndescription: "Goes \\"{name}\\" fast."\n---\n', encoding="utf-8")
+            (d / "evals").mkdir()
+            evals = lambda skill: (d / "evals" / "evals.json").write_text(json.dumps({"skill": skill, "evals": [
+                {"id": "t1", "kind": "trigger", "prompt": "a", "runs": 2}, {"id": "d1", "kind": "decoy", "prompt": "b", "runs": 1}]}), encoding="utf-8")
+            seen, files = [], []
+
+            def run(prompt, target, timeout, cwd, *rest):
+                f = Path(cwd) / ".claude" / "commands" / f"{target}.md"
+                seen.append(target)
+                if f.exists():
+                    files.append(f.read_text(encoding="utf-8"))
+                return {"fired": prompt == "a" and f.exists(), "first": "none", "tools": 0, "unseen": not f.exists(),
+                        "seconds": 0.1, "timeout": False}
+
+            def probe(*args):
+                seen.clear(), files.clear()
+                out, err = io.StringIO(), io.StringIO()
+                with unittest.mock.patch.object(eg, "probe_run", run), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    eg.main(["trigger-probe", str(d), *args])
+                return out.getvalue(), err.getvalue()
+
+            evals("plug-walk")
+            out, err = probe()
+            self.assertEqual(seen[0], "plug-walk")
+            self.assertEqual(len(seen), 4)  # one look without the command, then three runs with it
+            self.assertEqual(len({*seen[1:]}), 1)
+            self.assertIn("Goes 'walk' fast.", files[0])
+            self.assertEqual(err.count("no skill named 'plug-walk'"), 1)
+            self.assertIn("2 case(s), 0 failing", out)
+            self.assertEqual(probe("--description", "Mine.")[1], "")
+            self.assertEqual((len(seen), "Mine." in files[0]), (3, True))
+            evals("plug-fly")
+            out, err = io.StringIO(), io.StringIO()
+            with unittest.mock.patch.object(eg, "probe_run", run), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                eg.main(["trigger-probe", str(d)])  # a decoy nobody could have called is no pass
+            self.assertEqual((cm.exception.code, out.getvalue().count("FAIL")), (1, 2))
+            self.assertIn("no skill or plugin named 'plug-fly'", err.getvalue())
+
     def test_cases_and_bad_args(self):
         with tempfile.TemporaryDirectory() as t:
             d = Path(t)
