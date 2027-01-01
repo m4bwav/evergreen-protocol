@@ -176,6 +176,10 @@ class TriggerProbeTest(unittest.TestCase):
         for name, fired in (("plug:run", True), ("plugs:x", False)):  # a decoy may name the plugin
             pr, _ = self.run_probe([init] + self.stream(("tool", "Skill", ['{"skill": "' + name + '"}'])), "plug")
             self.assertEqual((pr.unseen, pr.fired), (False, fired), name)
+        init = json.dumps({"type": "system", "subtype": "init", "skills": ["plug:plug", "plug:plug-run"], "slash_commands": {}})
+        for name, fired in (("plug:plug", True), ("plug:plug-run", False)):  # a sibling is no hit for the skill named like its plugin
+            pr, _ = self.run_probe(["[1]", init] + self.stream(("tool", "Skill", ['{"skill": "' + name + '"}'])), "plug")
+            self.assertEqual((pr.unseen, pr.fired), (False, fired), name)
 
     def test_an_unlisted_skill_is_probed_by_its_description(self):
         """11 of 17 cases of a parked skill failed, and nothing said that the session did not have it."""

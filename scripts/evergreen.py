@@ -3718,12 +3718,15 @@ class TriggerProbe:
             ev = json.loads(line)
         except Exception:
             return
+        if not isinstance(ev, dict):
+            return
         t = ev.get("type")
         if t == "system" and ev.get("subtype") == "init" and self.target and isinstance(ev.get("skills"), list):
-            listed = ev["skills"] + (ev.get("slash_commands") or [])
-            self.plugin = any(str(x).startswith(self.target + ":") for x in listed)
-            if not self.plugin and self.target not in {str(x).split(":")[-1] for x in listed}:
-                self.unseen = self.done = True  # before the model is asked anything
+            more = ev.get("slash_commands")
+            listed = [str(x) for x in ev["skills"] + (more if isinstance(more, list) else [])]
+            if self.target not in {x.split(":")[-1] for x in listed}:  # a skill of that name wins over its plugin
+                self.plugin = any(x.startswith(self.target + ":") for x in listed)
+                self.unseen = self.done = not self.plugin  # before the model is asked anything
         elif t == "stream_event":
             se = ev.get("event") or {}
             st = se.get("type")
@@ -3854,8 +3857,8 @@ def cmd_trigger_probe(a):
         sys.exit(f"trigger-probe: {what} in {d / 'evals' / 'evals.json'}")
     for c in cases:
         c["skill"] = c["skill"] or d.resolve().name
-    tmp = tempfile.TemporaryDirectory(prefix="trigger-probe-", ignore_cleanup_errors=True)
-    cwd = a.cwd or tmp.name
+    tmp = tempfile.mkdtemp(prefix="trigger-probe-")  # TemporaryDirectory(ignore_cleanup_errors=) needs Python 3.10
+    cwd = a.cwd or tmp
     made = {}  # skill -> its temporary command file
     if a.description is not None:
         f = probe_command(cwd, cases[0]["skill"] or d.name, a.description)
@@ -3872,7 +3875,7 @@ def cmd_trigger_probe(a):
                     desc = probe_description(d, skill)
                     if not desc:
                         print(f"{c['id']}: this session has no skill or plugin named {skill!r} (parked, switched off or not "
-                              f"installed), and {d} holds no SKILL.md of that name: no verdict. Give a text with --description",
+                              f"installed), and {d} holds no SKILL.md of that name with a description: no verdict. Give a text with --description",
                               file=sys.stderr)
                         firsts.append("not run, no such skill")
                         break
@@ -3892,7 +3895,7 @@ def cmd_trigger_probe(a):
     finally:
         for f in set(made.values()):
             f.unlink(missing_ok=True)
-        tmp.cleanup()
+        shutil.rmtree(tmp, ignore_errors=True)
     if a.json:
         print(json.dumps(rows, indent=2))
     else:
