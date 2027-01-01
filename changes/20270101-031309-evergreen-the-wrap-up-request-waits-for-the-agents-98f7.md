@@ -1,0 +1,5 @@
+### C-20270101-1 · 2027-01-01 · The wrap-up request waits for the agents of the session
+because: the Stop hook asked for the final wrap-up while a subagent of the session still worked, on a turn that only waited for it; that spent the one request of the session, and the real end got none. Seen twice in a long run with agents (2026-12-22 and 2026-12-29).
+files: scripts/evergreen_wrapup.py (paused, gate_reason), scripts/test_evergreen.py
+The gate reads background_tasks and session_crons of the Stop input (Claude Code 2.1.145 and later; https://code.claude.com/docs/en/hooks.md): it says nothing and writes no marker while a subagent, workflow, teammate or cloud session is at work or a one-time wake-up is set. Shell tasks and recurring schedules do not count, since a server or a daily check may run until the session closes. A host that sends neither field is asked as before.
+verified: a new test with five inputs, three of them red on the old code. Not yet seen: a real Stop input of a session with a running agent.
