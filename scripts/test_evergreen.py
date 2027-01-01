@@ -4195,6 +4195,16 @@ class Wrapup(unittest.TestCase):
             done = {"transcript_path": str(self._ship_session(td, ran_wrapup=True)), "session_id": "s3"}
             self.assertEqual(ewu.gate_reason(done, marks), "")
 
+    def test_a_subagent_can_harvest_its_own_transcript(self):
+        with tempfile.TemporaryDirectory() as td:
+            tr = self._ship_session(td)
+            rows = [json.loads(x) for x in tr.read_text(encoding="utf-8").splitlines()]
+            tr.write_text("\n".join(json.dumps(dict(r, isSidechain=True)) for r in rows), encoding="utf-8")
+            self.assertEqual(ewu.harvest(tr)["ships"], ["gh pr merge N --merge"])  # it was an empty report without a word
+            mixed = [json.dumps({"type": "user", "isSidechain": False, "message": {"content": "go"}})] + tr.read_text(encoding="utf-8").splitlines()
+            tr.write_text("\n".join(mixed), encoding="utf-8")
+            self.assertEqual(ewu.harvest(tr)["ships"], [])  # side rows in a session's file are another agent's
+
     def test_wrapup_gate_waits_for_the_agents_of_the_session(self):
         with tempfile.TemporaryDirectory() as td:
             tr, marks = self._ship_session(td), Path(td) / "marks"

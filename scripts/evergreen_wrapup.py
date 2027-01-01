@@ -219,13 +219,18 @@ def harvest(path: Path, top: int = 8) -> dict:
     files, reads = set(), set()
     compactions, first_ts, last_ts, cwd, versions = 0, None, None, None, []
     ships, lessons = [], []
+    own_side = None  # a subagent's own transcript marks every row as a side chain; in a session's, such rows belong to others
     with path.open(encoding="utf-8", errors="replace") as fh:
         for row, line in enumerate(fh):
             try:
                 o = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(o, dict) or o.get("isSidechain"):
+            if not isinstance(o, dict):
+                continue
+            if own_side is None and o.get("type") in ("user", "assistant"):
+                own_side = bool(o.get("isSidechain"))
+            if o.get("isSidechain") and not own_side:
                 continue
             ts = _ts(o.get("timestamp")) if o.get("timestamp") else None
             if ts:
