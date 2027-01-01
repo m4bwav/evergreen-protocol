@@ -535,9 +535,24 @@ def cmd_wrapup(a):
     print(json.dumps(h, indent=1, default=str) if a.json else render(h))
 
 
+AGENT_TASKS = ("subagent", "workflow", "teammate", "cloud session")
+
+
+def paused(data: dict) -> bool:
+    """True when the host says that this turn only waits: an agent of the session still works, or a one-time wake-up is set.
+    Shell tasks and recurring schedules do not count: a server or a daily check may run until the session closes."""
+    def rows(key):
+        v = data.get(key)
+        return [r for r in v if isinstance(r, dict)] if isinstance(v, list) else []
+    return (any(str(t.get("type", "")).lower() in AGENT_TASKS and str(t.get("status", "running")).lower() not in
+                ("completed", "failed", "killed", "stopped", "cancelled") for t in rows("background_tasks"))
+            or any(c.get("recurring") is False for c in rows("session_crons")))
+
+
 def gate_reason(data: dict, mark_dir: Path) -> str:
-    """Stop-hook body: once per session that shipped something and ran no wrap-up, a block asking for one; else ''."""
-    if data.get("stop_hook_active") or os.environ.get("EVERGREEN_WRAPUP_GATE") == "0":
+    """Stop-hook body: once per session that shipped something and ran no wrap-up, a block asking for one; else ''.
+    A turn that only waits for an agent is not the end: no block, and the one request stays unspent."""
+    if data.get("stop_hook_active") or os.environ.get("EVERGREEN_WRAPUP_GATE") == "0" or paused(data):
         return ""
     path = Path(str(data.get("transcript_path") or ""))
     if not path.is_file():

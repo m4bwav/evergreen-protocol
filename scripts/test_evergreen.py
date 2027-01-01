@@ -4195,6 +4195,21 @@ class Wrapup(unittest.TestCase):
             done = {"transcript_path": str(self._ship_session(td, ran_wrapup=True)), "session_id": "s3"}
             self.assertEqual(ewu.gate_reason(done, marks), "")
 
+    def test_wrapup_gate_waits_for_the_agents_of_the_session(self):
+        with tempfile.TemporaryDirectory() as td:
+            tr, marks = self._ship_session(td), Path(td) / "marks"
+            for name, extra, quiet in (
+                    ("a subagent works", {"background_tasks": [{"id": "a", "type": "subagent", "status": "running"}]}, True),
+                    ("a workflow waits to start", {"background_tasks": [{"id": "a", "type": "workflow", "status": "pending"}]}, True),
+                    ("it wakes up again at a set time", {"background_tasks": [], "session_crons": [{"id": "c", "recurring": False}]}, True),
+                    ("odd shapes", {"background_tasks": "none", "session_crons": [None, 3, {}]}, False),
+                    ("a server and a daily check", {"background_tasks": [{"id": "s", "type": "shell", "status": "running"}],
+                                                    "session_crons": [{"id": "c", "recurring": True}]}, False)):
+                with self.subTest(name):
+                    data = {"transcript_path": str(tr), "session_id": name}
+                    self.assertEqual(ewu.gate_reason(dict(data, **extra), marks) == "", quiet)
+                    self.assertEqual(ewu.gate_reason(data, marks) != "", quiet)  # the one request is not spent by waiting
+
     def test_command_shapes_skip_syntax_plumbing_and_inline_code(self):
         self.assertEqual(ewu.command_shapes("cd /x && python - <<'EOF'\nimport os\nprint(os.sep)\nEOF"), [])
         self.assertEqual(ewu.command_shapes('python -c "from PIL import Image; Image.open(1)"'), [])
