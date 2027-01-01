@@ -108,6 +108,13 @@ Best sources (primary first): code.claude.com/docs (plugins-reference, skills, h
 
 ## Findings log
 
+### R-20261230-1 · 2026-12-30 · Antigravity installs Claude Code plugins, and a native manifest switches the hook conversion off
+- Summary: `agy plugin install` took 84 of 89 plugin repositories unchanged: one with only `.claude-plugin/plugin.json` is converted, `hooks/hooks.json` included (matchers and paths translated, SessionEnd and the `Skill` matcher dropped). This plugin has a root `plugin.json`, so it loads natively: 16 skills and evergreen-tester arrive, the hooks do not, and evergreen-mapper and evergreen-researcher are skipped because their `tools` line is a comma list. A YAML list passes `agy plugin validate`, but Google's subagent page warns that an unknown tool name can make a subagent stop responding, so the files stay as they are. `validate` and installs from a folder or a GitHub address need no sign-in. Whether converted hooks do anything is untested.
+- Track: subject, tooling
+- Sources: https://antigravity.google/docs/build-plugins/, https://antigravity.google/docs/plugins/, https://antigravity.google/docs/hooks/, https://antigravity.google/docs/subagents/, CLI 1.6.6 run on 2026-12-30
+- Magnitude: 0.3
+- Applied: protocol/PORTABILITY.md, Per-environment notes; README.md, install
+
 ### R-20261222-2 · 2026-12-22 · Antigravity reads .agents/skills in a workspace, and caps skill bodies and descriptions
 - Summary: Google replaced Gemini CLI with Antigravity for most accounts on 2026-06-18. Its App, CLI and IDE read `.agents/skills` in the workspace, so the layout `export` writes needs no adapter; globally all three read `~/.gemini/config/skills`, and the App and CLI also `~/.agents/skills`. Documented limits: a preloaded SKILL.md body is cut at 24,000 bytes, one file read returns at most 800 lines or 46,080 bytes, and all user skills share a 20,000-token budget with custom subagents, workflows and MCP tools; over it, the largest items keep only their names. Read from the docs, not run.
 - Track: subject, tooling

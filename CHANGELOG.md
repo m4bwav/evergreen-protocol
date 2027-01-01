@@ -1,5 +1,44 @@
 # Changelog: evergreen
 
+## 1.25.2 (2027-01-01)
+
+### C-20270101-2 · 2027-01-01 · A subagent can harvest its own transcript
+because: every row of a subagent's transcript is marked as a side chain, and the harvest skips those rows. A subagent that wrapped up its own work got an empty report with (none) in every section, which reads like a clean session.
+files: scripts/evergreen_wrapup.py (harvest), scripts/test_evergreen.py
+The first turn of the file decides: when it is a side row, the file is the subagent's own and all rows count. In a session's file, side rows are still left out.
+verified: a new test, red on the old code; on a real subagent transcript the report went from 0 to 47 model turns.
+
+### C-20270101-1 · 2027-01-01 · The wrap-up request waits for the agents of the session
+because: the Stop hook asked for the final wrap-up while a subagent of the session still worked, on a turn that only waited for it; that spent the one request of the session, and the real end got none. Seen twice in a long run with agents (2026-12-22 and 2026-12-29).
+files: scripts/evergreen_wrapup.py (paused, gate_reason), scripts/test_evergreen.py
+The gate reads background_tasks and session_crons of the Stop input (Claude Code 2.1.145 and later; https://code.claude.com/docs/en/hooks.md): it says nothing and writes no marker while a subagent, workflow, teammate or cloud session is at work or a one-time wake-up is set. Shell tasks and recurring schedules do not count, since a server or a daily check may run until the session closes. A host that sends neither field is asked as before.
+verified: a new test with five inputs, three of them red on the old code. Not yet seen: a real Stop input of a session with a running agent.
+
+### C-20261230-2 · 2026-12-30 · README and PORTABILITY.md: installing in Google Antigravity
+because: R-20261230-1
+files: README.md, protocol/PORTABILITY.md
+The README gives the command and says what does not load there (the hooks, and the two subagents with a tool list). The row in PORTABILITY.md says what a native manifest changes.
+
+### C-20261230-1 · 2026-12-30 · A damaged state or feedback file is named and kept
+because: a sweep with testwright's `badfile` over programs that keep files. `review-read` took review feedback it could not read for none and saved only the new answers over it, so every earlier verdict and note was gone. `checked` said "failed" and ended with 0, so a script took the check for recorded.
+files: scripts/evergreen.py (load_state, save_state, read_store, main), scripts/evergreen_review.py (load_feedback, build, read_back), scripts/test_evergreen.py (DamagedState, ReviewSet)
+`review-read` now stops, names the file and writes nothing; `review` goes on and says that no earlier feedback is shown. `evergreen.json` and the feedback are saved whole or not at all. A file that cannot be read is named with its path. A byte order mark, which Notepad and Windows PowerShell write, is read in `evergreen.json`, the registry, the send history and the feedback; before, it made a registry count as damaged and be set aside. `checked` ends with 1 when the check was not recorded.
+verified: new tests that fail on the old code; whole suite OK. `badfile` on `checked`: 2 of 13 cases wrong before, 0 after.
+
+### C-20261223-8 · 2026-12-23 · search finds C#, F# and C++ by name
+because: a harvest of github.com/sickn33/agentic-awesome-skills, whose own search had lost such names (method only, code written fresh). `search "C#"` found nothing, whatever the logs held: only letters and digits were read, and a lone letter is dropped as noise.
+files: scripts/evergreen.py (SIGN_NAME_RE, search_tokens), scripts/test_evergreen.py (test_search_ranks_log_entries_across_registered_units)
+One letter followed by # or ++ is now a word of its own, also in C++17 and C#/C++. PR#12, x+y and a drive letter are read as before. `trigger-lint` and `worth` use the same words, so they see these names too.
+verified: the new assertions fail on the old code. On the 3,913 public skill descriptions of that repository, 9 name C# and 9 name C++: 0 of 18 found before, 18 of 18 after, nothing else returned.
+
+### C-20261223-9 · 2026-12-23 · wrapup: an error lists the next calls of the same tool, and no longer names a fix
+because: the `worked:` of C-20261222-17 named calls that were another job. `npm test` failed, `cd ../api`, and the `npm test` that passed there was given as the call that worked; the same with another branch, another cluster, another package. Three independent checks each found such pairs, though the rules were rewritten after the first and the second. A call's words do not say which job it did, and a wrong pair becomes a wrong rule.
+files: scripts/evergreen_wrapup.py (harvest, call_text, render; the matcher is gone), scripts/test_evergreen.py (class Wrapup), skills/evergreen-wrapup/SKILL.md (Step 1)
+Under each error the harvest now lists the next 3 calls of the same tool, in order, each `ok`, `failed` or `no result`, and leaves it to the reader to judge whether one was the fix. An error that came more than once shows its last failed call and what followed that one. The other calls of the failed call's own reply are not listed: they were sent with it, not after it. A line says how many kinds of error were left out by `--top`.
+`worked` and `retried` are gone from the text and from `--json`; `next` (a list of `result` and `call`) and `error_kinds` are new. A row of the transcript with a value of the wrong type, such as a tool input that is no object, no longer stops the harvest, and a row written twice counts once.
+Limits: `ok` is what the tool reported, so a pipe or a background run can hide a failure, and a refused call counts as failed. A call is shown in one line of at most 110 characters and by one argument (its command, file, pattern, URL, query, skill, description or prompt, the first it has); only a call with none of these shows all of them. So an edit is its file, and two calls can look alike and differ. A fix made with another tool, or later than the third call, is not in the list.
+verified: 6 new tests in place of the 3 for the matcher; they fail on the old code. The lists under 148 kinds of error in 116 public sessions match an answer worked out apart from this code. Full self-test OK.
+
 ## 1.25.1 (2026-12-23)
 
 ### C-20261223-7 · 2026-12-23 · The compress gate's rates hold for listed phrases only; a rule kept in other words is printed beside the old one
