@@ -3697,13 +3697,16 @@ class TriggerProbe:
     def __init__(self, target: str, full: bool = False):
         self.target, self.full = target, full
         self.done, self.fired, self.first, self.tools = False, False, "", []
+        self.unseen = False  # the session does not list the skill: no prompt can make it fire
+        self.plugin = False  # the target names a whole plugin (a decoy has to keep all of its skills quiet)
         self._tool, self._raw = "", ""
 
     def _call(self, tool: str, raw: str) -> None:
         self.tools.append(tool)
         if not self.first:
             self.first = tool + (f"({probe_skill_name(raw)})" if tool == "Skill" else "")
-        if probe_hit(tool, raw, self.target):
+        if probe_hit(tool, raw, self.target) or (self.plugin and tool == "Skill" and re.search(
+                r'"skill"\s*:\s*"' + re.escape(self.target) + ":", raw)):
             self.fired = True
         if not self.full:
             self.done = True
@@ -3715,8 +3718,16 @@ class TriggerProbe:
             ev = json.loads(line)
         except Exception:
             return
+        if not isinstance(ev, dict):
+            return
         t = ev.get("type")
-        if t == "stream_event":
+        if t == "system" and ev.get("subtype") == "init" and self.target and isinstance(ev.get("skills"), list):
+            more = ev.get("slash_commands")
+            listed = [str(x) for x in ev["skills"] + (more if isinstance(more, list) else [])]
+            if self.target not in {x.split(":")[-1] for x in listed}:  # a skill of that name wins over its plugin
+                self.plugin = any(x.startswith(self.target + ":") for x in listed)
+                self.unseen = self.done = not self.plugin  # before the model is asked anything
+        elif t == "stream_event":
             se = ev.get("event") or {}
             st = se.get("type")
             if st == "content_block_start" and (se.get("content_block") or {}).get("type") == "tool_use":
@@ -3741,7 +3752,7 @@ class TriggerProbe:
 
 def probe_run(prompt: str, target: str, timeout: float = 60.0, cwd: str | None = None, model: str | None = None,
               full: bool = False, max_turns: int = 8) -> dict:
-    """Run one prompt through `claude -p`; {fired, first, tools, seconds, timeout}."""
+    """Run one prompt through `claude -p`; {fired, first, tools, unseen, seconds, timeout}."""
     import queue
     import threading
     import time
@@ -3788,7 +3799,7 @@ def probe_run(prompt: str, target: str, timeout: float = 60.0, cwd: str | None =
             p.wait(timeout=10)
         except Exception:
             pass
-    return {"fired": probe.fired, "first": probe.first or "none", "tools": len(probe.tools),
+    return {"fired": probe.fired, "first": probe.first or "none", "tools": len(probe.tools), "unseen": probe.unseen,
             "seconds": round(time.monotonic() - t0, 1), "timeout": timed_out}
 
 
@@ -3814,6 +3825,27 @@ def probe_cases(d: Path, case_ids: list[str] | None = None) -> list[dict]:
     return out
 
 
+def probe_description(d: Path, skill: str) -> str:
+    """The description in the SKILL.md of this name: the unit's own, one in its skills/ folder, or a neighbour's."""
+    for f in [d / "SKILL.md", *sorted(d.glob("skills/*/SKILL.md")), *sorted(d.parent.glob("*/SKILL.md"))]:
+        if f.is_file():
+            text = f.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"(?m)^name:[ \t]*[\"']?([\w-]+)", text)
+            if (m.group(1) if m else f.parent.name) == skill:
+                return description_of(text)
+    return ""
+
+
+def probe_command(cwd: str, skill: str, description: str) -> Path:
+    """Put a description in as a project command with a unique name, so only that copy can match."""
+    name = f"{re.sub(r'[^a-z0-9-]', '-', skill.lower())}-probe-{os.urandom(4).hex()}"
+    f = Path(cwd) / ".claude" / "commands" / f"{name}.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    desc = " ".join(description.split()).replace('"', "'")
+    f.write_text(f'---\ndescription: "{desc}"\n---\n\n# {name}\n\n{desc}\n', encoding="utf-8")
+    return f
+
+
 def cmd_trigger_probe(a):
     import tempfile
     if a.runs < 0 or a.timeout <= 0 or not 0 <= a.threshold < 1:
@@ -3823,37 +3855,47 @@ def cmd_trigger_probe(a):
     if not cases:
         what = f"no case named {', '.join(a.case)}" if a.case and probe_cases(d) else "no trigger or decoy cases"
         sys.exit(f"trigger-probe: {what} in {d / 'evals' / 'evals.json'}")
-    tmp = tempfile.TemporaryDirectory(prefix="trigger-probe-", ignore_cleanup_errors=True)
-    cwd = a.cwd or tmp.name
-    cmd_file = None
+    for c in cases:
+        c["skill"] = c["skill"] or d.resolve().name
+    tmp = tempfile.mkdtemp(prefix="trigger-probe-")  # TemporaryDirectory(ignore_cleanup_errors=) needs Python 3.10
+    cwd = a.cwd or tmp
+    made = {}  # skill -> its temporary command file
     if a.description is not None:
-        # A candidate description goes in as a project command with a unique name, so only that copy can match.
-        base = re.sub(r"[^a-z0-9-]", "-", (cases[0]["skill"] or d.name).lower())
-        name = f"{base}-probe-{os.urandom(4).hex()}"
-        cmd_file = Path(cwd) / ".claude" / "commands" / f"{name}.md"
-        cmd_file.parent.mkdir(parents=True, exist_ok=True)
-        desc = " ".join(a.description.split()).replace('"', "'")
-        cmd_file.write_text(f'---\ndescription: "{desc}"\n---\n\n# {name}\n\n{desc}\n', encoding="utf-8")
-        for c in cases:
-            c["skill"] = name
+        f = probe_command(cwd, cases[0]["skill"] or d.name, a.description)
+        made = {c["skill"]: f for c in cases}
     rows = []
     try:
         for c in cases:
             n = a.runs or c["runs"]
-            hits, secs, firsts = 0, 0.0, []
+            hits, secs, firsts, skill = 0, 0.0, [], c["skill"]
             for _ in range(n):
-                r = probe_run(c["prompt"], c["skill"], a.timeout, cwd, a.model, a.full, a.max_turns)
+                target = made[skill].stem if skill in made else skill
+                r = probe_run(c["prompt"], target, a.timeout, cwd, a.model, a.full, a.max_turns)
+                if r["unseen"] and skill not in made:  # parked or not installed: every trigger failed, every decoy passed
+                    desc = probe_description(d, skill)
+                    if not desc:
+                        print(f"{c['id']}: this session has no skill or plugin named {skill!r} (parked, switched off or not "
+                              f"installed), and {d} holds no SKILL.md of that name with a description: no verdict. Give a text with --description",
+                              file=sys.stderr)
+                        firsts.append("not run, no such skill")
+                        break
+                    made[skill] = probe_command(cwd, skill, desc)
+                    print(f"note: this session has no skill named {skill!r} (parked, switched off or not installed); "
+                          "probing the description in its SKILL.md instead", file=sys.stderr)
+                    r = probe_run(c["prompt"], made[skill].stem, a.timeout, cwd, a.model, a.full, a.max_turns)
+                if r["unseen"]:
+                    sys.exit(f"trigger-probe: Claude Code does not list the temporary command in {cwd}; no verdict")
                 hits += r["fired"]
                 secs += r["seconds"]
                 firsts.append(r["first"] + (" (timeout)" if r["timeout"] else ""))
             rate = hits / n
-            ok = rate <= a.threshold if c["decoy"] else rate > a.threshold
-            rows.append({"id": c["id"], "decoy": c["decoy"], "skill": c["skill"], "fired": hits, "runs": n,
+            ok = not firsts[-1].startswith("not run") and (rate <= a.threshold if c["decoy"] else rate > a.threshold)
+            rows.append({"id": c["id"], "decoy": c["decoy"], "skill": made[skill].stem if skill in made else skill, "fired": hits, "runs": n,
                          "rate": round(rate, 2), "ok": ok, "seconds": round(secs, 1), "first": firsts})
     finally:
-        if cmd_file and cmd_file.exists():
-            cmd_file.unlink()
-        tmp.cleanup()
+        for f in set(made.values()):
+            f.unlink(missing_ok=True)
+        shutil.rmtree(tmp, ignore_errors=True)
     if a.json:
         print(json.dumps(rows, indent=2))
     else:
